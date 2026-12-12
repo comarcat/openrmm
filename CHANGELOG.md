@@ -6,6 +6,8 @@ tag.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-12
+
 ### Added
 
 - **Devices report whether the operating system needs a restart.** Updated
@@ -45,7 +47,8 @@ tag.
   - Time limits show exactly in the console (`1m 29s`, `23h 59m 59s`), not
     rounded to whole minutes, including where a job or task is approved.
   - **Run now** on a task is audited as `task.start`, with who ran it and the
-    timeout. `task.approve` and `job.autonomous` record the timeout too.
+    timeout. `task.approve` and `job.autonomous` record the timeout too
+    ([#336](https://github.com/openrmm-project/openrmm/pull/336)).
 - **Patch scans report their freshness, and APT can refresh its catalog in
   isolation.** Each scan request is tracked per device (pending, succeeded,
   failed, timed out or offline) separately from the last good inventory, so a
@@ -123,7 +126,8 @@ tag.
     stays disabled until a person reviews it. `GET /api/tasks?agent_id=` lists
     such a task with the devices its checks are on.
   - Migration 051 adds `task_check_triggers`, `task_check_runs` and the
-    `trigger_*` columns on `tasks`.
+    `trigger_*` columns on `tasks`
+    ([#352](https://github.com/openrmm-project/openrmm/pull/352)).
 
 ### Changed
 
@@ -131,26 +135,46 @@ tag.
   device where the task's last run is unfinished and may still be running (it
   was queued or sent less than its timeout, at least 10 minutes, plus 5 minutes
   ago), the scheduler waits for that run to finish. A task whose timeout is
-  longer than its interval no longer stacks up runs.
+  longer than its interval no longer stacks up runs
+  ([#336](https://github.com/openrmm-project/openrmm/pull/336)).
 - **A running job holds back the agent's self-update,** for up to 24 hours, so
-  an update no longer cuts a long job short. Needs the agent update.
+  an update no longer cuts a long job short. Needs the agent update
+  ([#336](https://github.com/openrmm-project/openrmm/pull/336)).
 - **The agent holds at most 4 MiB of a running script's output in memory** per
   stream; it still reports up to 1 MiB of each. A job that may now run for hours
-  can no longer exhaust the agent's memory with output. Needs the agent update.
+  can no longer exhaust the agent's memory with output. Needs the agent update
+  ([#336](https://github.com/openrmm-project/openrmm/pull/336)).
+- **The console runs on React 19** (19.3.1, from 18.3.1). Screens behave as
+  before, except that a job opened from AI Chat, the dashboard or a device's
+  Jobs tab now scrolls into view on the Jobs page, as it was meant to; React 18
+  dropped the reference that scrolled it
+  ([#366](https://github.com/openrmm-project/openrmm/pull/366)).
+- **Dependencies updated.** Go modules: `golang.org/x/crypto` 0.60.0
+  ([#353](https://github.com/openrmm-project/openrmm/pull/353)),
+  `golang.org/x/sys` 0.51.0
+  ([#362](https://github.com/openrmm-project/openrmm/pull/362)),
+  `coreos/go-oidc` 3.22.0, which verifies single sign-on ID tokens
+  ([#355](https://github.com/openrmm-project/openrmm/pull/355)), and the MCP
+  Go SDK 1.9.1 ([#361](https://github.com/openrmm-project/openrmm/pull/361)).
+  Console: the Inter and JetBrains Mono fonts 5.3.1, `esbuild` 0.28.2 and
+  `postcss` 8.5.34, which build it, and `ws` 8.23.1, used only by its tests
+  ([#364](https://github.com/openrmm-project/openrmm/pull/364)).
 
 ### Fixed
 
 - **A script parameter's list of values can be typed.** The field rebuilt its
   text from the parsed list on every keystroke, so a comma or a space vanished
   as soon as it was typed and a second value could only be pasted. It now keeps
-  what was typed and tidies the list when the field loses focus.
+  what was typed and tidies the list when the field loses focus. Thanks to
+  ryantgrimes for the contribution in
+  [#371](https://github.com/openrmm-project/openrmm/pull/371).
 - **Checks run at their configured interval.** The interval was measured from
   the arrival of the previous result instead of its dispatch, and the
   scheduler looks for due checks every 30 seconds, so every check ran about
   30 seconds late: a 60-second check every 90 seconds, a 5-minute check every
   5 minutes 30. The interval now runs from one dispatch to the next; an
   interval that is not a multiple of 30 seconds runs on the first scheduler
-  pass after it.
+  pass after it ([#374](https://github.com/openrmm-project/openrmm/pull/374)).
 - **Every configuration change is audited.** Creating, editing and deleting
   checks, scheduled tasks, library scripts, clients and sites, creating and
   deleting policies, creating departments and changing a device's description
@@ -160,14 +184,16 @@ tag.
   fields that changed, never their content. Proposals from AI Chat and MCP
   (checks, tasks, library scripts, policies, patch policies, script variables,
   edit proposals and device moves or deletions) are recorded when they are
-  made, as `job.propose` already was for jobs.
+  made, as `job.propose` already was for jobs
+  ([#375](https://github.com/openrmm-project/openrmm/pull/375)).
 - **Creating and deleting a user account is audited.** `user.create` records
   who created the account, its role, how many access scopes it starts with and
   whether it starts with full fleet access (no scopes). `user.delete` records
   who removed an account and its username. Role, scope, status, address and
   two-factor changes were already recorded. The audit log now names account
   entries by the account name they recorded, so entries about a deleted
-  account no longer show only its ID.
+  account no longer show only its ID
+  ([#372](https://github.com/openrmm-project/openrmm/pull/372)).
 - **MCP consumers behind one gateway no longer drain a shared rate limit.** The
   MCP endpoint allowed a hard-coded 60 requests a minute per client address,
   applied before authentication. Every consumer behind an aggregating gateway
@@ -179,23 +205,27 @@ tag.
   authentication, with a per-address flood net in front of it
   (`RMM_MCP_IP_RATE_LIMIT`, default 600 a minute). A gateway that carries many
   consumers can raise the per-address net, ideally with `RMM_MCP_ALLOWED_IPS`
-  set to the gateway's address.
+  set to the gateway's address. Thanks to ryantgrimes for the contribution in
+  [#347](https://github.com/openrmm-project/openrmm/pull/347).
 - **Editing a task that carries its own script no longer empties it.** Saving
   such a task in the console (an AI proposal, or one created through the API)
   sent no script and reset its shell to bash. The editor now keeps both and
   shows the script. An AI-proposed task can no longer be switched on from the
-  editor; that goes through its review, which shows the script in full.
+  editor; that goes through its review, which shows the script in full
+  ([#336](https://github.com/openrmm-project/openrmm/pull/336)).
 - **AI Chat and MCP see the error output of a job the agent stopped.** Output
   beginning with `[t`, `[f` or `[n`, such as `[timed out after 10m0s]` or
   `[the agent stopped while this job was running…]`, was taken for cut-off JSON
-  and hidden from the assistant as "incomplete structured data".
+  and hidden from the assistant as "incomplete structured data"
+  ([#336](https://github.com/openrmm-project/openrmm/pull/336)).
 - **The theme button's label no longer widens the page on a phone.** The hidden
   "Light mode"/"Dark mode" label sat centred above the button at the top right,
   8 pixels past a 375-pixel screen, so the page could scroll sideways; on a
   desktop it opened above the window and was cut off. It now opens below the
   button, aligned to its right edge. The phone check in the browser tests now
   measures the screen's layout width, so an overflow fails it every time instead
-  of only when the page rendered late.
+  of only when the page rendered late
+  ([#368](https://github.com/openrmm-project/openrmm/pull/368)).
 
 ### Security
 
@@ -225,7 +255,28 @@ tag.
   [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and
   [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052).
   `golang.org/x/net`, which the agent reaches through `gorilla/websocket`'s
-  proxy support, moves to 0.64.0 with the matching fixes.
+  proxy support, moves to 0.64.0 with the matching fixes
+  ([#367](https://github.com/openrmm-project/openrmm/pull/367)).
+
+### Upgrade notes
+
+- Database migrations `047` (`job_task_timeout`) to `051`
+  (`check_failure_tasks`) apply automatically when the server starts. `047`
+  checks every row of `jobs` once and builds an index over its unfinished
+  jobs; job writes wait while it runs, as with `045` in 0.13.2.
+- Upgrade every server and worker instance together before configuring alert
+  email routes for a client or site (migration `050`).
+- Update the agents to `0.14.0` (they self-update from `/dl/`). Restart status,
+  patch scan freshness and the isolated APT refresh, the per-job timeout, the
+  check variables of tasks that run on check failure, the self-update hold
+  while a job runs and the output cap need it. Older agents keep working: they
+  report legacy scans, keep the 10-minute job limit and get no check
+  variables. The native remote component's code is unchanged; it is rebuilt
+  with Go 1.26.12.
+- The MCP rate limit is now 300 requests a minute per token
+  (`RMM_MCP_RATE_LIMIT`) behind a net of 600 a minute per address
+  (`RMM_MCP_IP_RATE_LIMIT`), instead of 60 a minute per address. Set them only
+  to change the defaults.
 
 ## [0.13.2] - 2026-12-03
 
