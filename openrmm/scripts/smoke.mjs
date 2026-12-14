@@ -598,16 +598,17 @@ async function listPagingSearchBrowserFlow() {
   await verifyScreen('Scripts', 'scripts', 'Search scripts', 'NeedleScript');
   await verifyScreen('Patches', 'patch-policies', 'Search patch policies', 'NeedlePatchPol', 'Policies');
 
-  // Clients & Sites -> site devices pagination and local search
+  // Clients & Sites -> site devices pagination using existing Clients search (no duplicate input)
   (await wait(() => navBtn('Clients & Sites'), 'nav Clients & Sites')).click();
   (await wait(() => [...document.querySelectorAll('main button')].find((el) => el.textContent.includes('Paged HQ')), 'select Paged HQ')).click();
   const sitePager = () => document.querySelector('[data-pager="site-devices"]');
   await wait(() => sitePager()?.textContent.includes('1–100') && sitePager()?.textContent.includes('125'), 'site-devices page 1');
+  if (document.querySelector('input[placeholder*="Search hostname"]')) throw new Error('Clients & Sites must not render a duplicate device search input');
   sitePager().querySelector('button[title="Next page"]').click();
   await wait(() => sitePager()?.textContent.includes('101–125') && document.body.textContent.includes('ZNeedleDevice-121'), 'site-devices page 2');
   choose(sitePager().querySelector('select'), '50');
   await wait(() => sitePager()?.textContent.includes('1–50') && sitePager()?.textContent.includes('Page 1 of 3'), 'site-devices page size 50');
-  const siteSearch = await wait(() => document.querySelector('input[placeholder*="Search hostname"]'), 'site-devices search input');
+  const siteSearch = await wait(() => document.querySelector('input[placeholder*="Search client, site or device"]'), 'clients search input');
   typeIn(siteSearch, 'ZNeedleDevice-121');
   await wait(() => !sitePager() && document.body.textContent.includes('ZNeedleDevice-121'), 'site-devices filtered hides pager');
   typeIn(siteSearch, '');

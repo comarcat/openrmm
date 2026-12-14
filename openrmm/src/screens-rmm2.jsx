@@ -1280,8 +1280,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   const [enrollDays, setEnrollDays] = useState('30');
   const [enrollMinted, setEnrollMinted] = useState(null); // the minted token's record: its bounds
   const [selected, setSelected] = useState(null); // device id -> open the full detail drawer (same as the Devices tab)
-  const [deviceQ, setDeviceQ] = useState('');
-  useEffect(() => { setRenaming(false); setRename(site.name); setCreatingDept(false); setNewDept(''); setRenamingDept(null); setEnrollDept(''); setDeviceQ(''); }, [site.id]);
+  useEffect(() => { setRenaming(false); setRename(site.name); setCreatingDept(false); setNewDept(''); setRenamingDept(null); setEnrollDept(''); }, [site.id]);
   // Clear a generated enrollment command when the selected site/department changes.
   useEffect(() => { setEnrollToken(null); setEnrollMinted(null); }, [site.id, focusDept]);
   // Move / delete of this site's devices, one or many: tick them, and the two
@@ -1295,21 +1294,14 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   useEffect(() => { setPicked([]); }, [site.id]);
   const deptIds = new Set(depts.map((g) => g.id));
-  const deptNameById = new Map(depts.map((g) => [g.id, g.name]));
-  const localNeedle = deviceQ.trim().toLowerCase();
-  const siteDevices = !localNeedle ? devices : devices.filter((d) => {
-    const names = typeof window.deviceNames === 'function' ? window.deviceNames(d) : [d.hostname];
-    const fields = [...names, d.description, d.logged_in_user, deptNameById.get(d.group_id), ...(d.tags || [])];
-    return fields.some((v) => String(v || '').toLowerCase().includes(localNeedle));
-  });
-  const filtering = !!query || !!localNeedle;
-  const unassigned = siteDevices.filter((d) => !d.group_id || !deptIds.has(d.group_id));
+  const filtering = !!query;
+  const unassigned = devices.filter((d) => !d.group_id || !deptIds.has(d.group_id));
   // Focus a single department when one is clicked in the tree; otherwise
   // show all. When filtering by device, hide departments with no match.
   const groupsToShow = focusDept ? depts.filter((g) => g.id === focusDept) : depts;
-  const visibleDepts = groupsToShow.filter((g) => focusDept || !filtering || siteDevices.some((d) => d.group_id === g.id));
+  const visibleDepts = groupsToShow.filter((g) => focusDept || !filtering || devices.some((d) => d.group_id === g.id));
   const showUnassigned = !focusDept && (!filtering || unassigned.length > 0);
-  const deptItemsMap = new Map(visibleDepts.map((g) => [g.id, siteDevices.filter((d) => d.group_id === g.id)]));
+  const deptItemsMap = new Map(visibleDepts.map((g) => [g.id, devices.filter((d) => d.group_id === g.id)]));
   const orderedDevices = [
     ...(showUnassigned ? unassigned : []),
     ...visibleDepts.flatMap((g) => deptItemsMap.get(g.id) || []),
@@ -1317,9 +1309,9 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   const orderedIds = orderedDevices.map((d) => d.id);
   // Keep bulk selection scoped to the active site/department/search filter so
   // filtered-out devices cannot linger silently into a bulk move or delete.
-  useEffect(() => { setPicked((cur) => window.DeviceBulk.prune(cur, orderedIds)); }, [devices, localNeedle, focusDept, groupsQ.data]);
+  useEffect(() => { setPicked((cur) => window.DeviceBulk.prune(cur, orderedIds)); }, [devices, focusDept, groupsQ.data]);
   const activePicked = window.DeviceBulk.prune(picked, orderedIds);
-  const paging = useListPaging('rmm-site-devices-page-size', site.id + '\n' + (focusDept || '') + '\n' + (query || '') + '\n' + localNeedle);
+  const paging = useListPaging('rmm-site-devices-page-size', site.id + '\n' + (focusDept || '') + '\n' + (query || ''));
   const paged = pageList(orderedDevices, paging.page, paging.pageSize);
   const pageSet = new Set(paged.items.map((d) => d.id));
   const visibleIds = paged.items.map((d) => d.id);
@@ -1412,7 +1404,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
         <div className="flex flex-wrap items-center gap-2 mb-2">
           {canBulk && visibleIds.length > 0 && <input type="checkbox" aria-label={t('site.selectAllShown')} title={t('site.selectAllShown')} className="h-4 w-4 accent-brand cursor-pointer"
             checked={window.DeviceBulk.allVisibleSelected(activePicked, visibleIds)} onChange={() => setPicked((cur) => window.DeviceBulk.toggleAllVisible(window.DeviceBulk.prune(cur, orderedIds), visibleIds))} />}
-          <div className="text-[12px] font-semibold text-muted">{t('site.devices')} <span className="text-faint font-normal">· {localNeedle || focusDept ? orderedDevices.length : devices.length}</span>
+          <div className="text-[12px] font-semibold text-muted">{t('site.devices')} <span className="text-faint font-normal">· {focusDept ? orderedDevices.length : devices.length}</span>
             {canBulk && activePicked.length > 0 && <span className="text-ink font-normal"> · {t('site.selected', { n: activePicked.length })} <button onClick={() => setPicked([])} className="text-faint hover:text-ink underline-offset-2 hover:underline">{t('site.clear')}</button></span>}
           </div>
           <div className="flex-1" />
@@ -1426,15 +1418,6 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
             <Input value={newDept} onChange={(e) => setNewDept(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addDept(); if (e.key === 'Escape') { setCreatingDept(false); setNewDept(''); } }} placeholder={t('site.deptPlaceholder')} className="h-8" autoFocus />
             <Button size="sm" variant="primary" onClick={addDept} disabled={!newDept.trim()}>{t('action.add')}</Button>
             <Button size="sm" variant="ghost" onClick={() => { setCreatingDept(false); setNewDept(''); }}>{t('action.cancel')}</Button>
-          </div>
-        )}
-        {devices.length > 0 && (
-          <div className="flex items-center gap-2 mb-2.5">
-            <div className="relative flex-1">
-              <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
-              <Input value={deviceQ} onChange={(e) => setDeviceQ(e.target.value)} placeholder={t('devices.searchPlaceholder')} className="pl-9 h-8" />
-            </div>
-            {deviceQ && <Button size="sm" variant="ghost" onClick={() => setDeviceQ('')}>{t('action.clear')}</Button>}
           </div>
         )}
         {(() => {

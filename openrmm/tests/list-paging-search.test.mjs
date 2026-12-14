@@ -893,7 +893,7 @@ test('DevicesScreen pages flat and tree views, hides pager at <= 50 devices, sea
   assert.equal(env.walk(tree, (n) => n.type === 'EmptyState' && n.props.title === 'devices.empty.title').length, 1);
 });
 
-test('Clients & Sites SiteDetail pages devices across departments, searches locally, scopes select-all to page and hides pager at <= 50', () => {
+test('Clients & Sites SiteDetail pages devices across departments, scopes select-all to page, uses existing Clients search and hides pager at <= 50', () => {
   const mkSiteDevices = (n) => Array.from({ length: n }, (_, i) => ({
     id: 'sd-' + (i + 1),
     hostname: i === 120 ? 'SiteNeedle-PC' : 'Office-' + String(i + 1).padStart(3, '0'),
@@ -930,19 +930,22 @@ test('Clients & Sites SiteDetail pages devices across departments, searches loca
 
   const site = { id: 's1', client_id: 'c1', name: 'HQ' };
   const client = { id: 'c1', name: 'Acme' };
-  let siteDevs = mkSiteDevices(140);
+  const allSiteDevs = mkSiteDevices(140);
+  let siteDevs = allSiteDevs;
+  let query = '';
   let focusDept = null;
   const renderSite = () => env.renderWith(() => env.sandbox.SiteDetail({
-    site, client, devices: siteDevs, siteDeviceTotal: siteDevs.length,
-    clients: [client], sites: [site], query: '', focusDept,
+    site, client, devices: siteDevs, siteDeviceTotal: allSiteDevs.length,
+    clients: [client], sites: [site], query, focusDept,
   }));
 
   let tree = renderSite();
   const devRows = () => env.walk(tree, (n) => n.type === 'div' && n.props.title === 'site.openDevice').map((n) => n.props.key);
   const pager = () => env.walk(tree, (n) => n.props?.['data-pager'] === 'site-devices')[0];
   const nav = (title) => env.walk(tree, (n) => n.type === 'Button' && n.props.title === title)[0];
-  const search = () => env.walk(tree, (n) => n.type === 'Input' && n.props.placeholder === 'devices.searchPlaceholder')[0];
 
+  // SiteDetail must not render a duplicate device search input (ClientsScreen already has one).
+  assert.equal(env.walk(tree, (n) => n.type === 'Input' && n.props.placeholder === 'devices.searchPlaceholder').length, 0);
   assert.equal(devRows().length, 100);
   assert.match(env.text(pager()), /"range":"1–100","total":140/);
 
@@ -963,9 +966,10 @@ test('Clients & Sites SiteDetail pages devices across departments, searches loca
   assert.equal(moveModal.props.bulkCount, 40);
   assert.equal(moveModal.props.bulkDevices.length, 40);
 
-  // Local search narrows to SiteNeedle-PC, prunes the 39 filtered-out devices
-  // from active selection (preventing hidden bulk move/delete), and hides pager (<= 50).
-  search().props.onChange({ target: { value: 'Reception kiosk' } });
+  // ClientsScreen's search narrows `devices` + `query`, prunes the 39 filtered-out devices
+  // from active selection, and hides pager (<= 50).
+  query = 'Reception kiosk';
+  siteDevs = allSiteDevs.filter((d) => d.id === 'sd-121');
   tree = renderSite();
   assert.deepEqual(devRows(), ['sd-121']);
   assert.equal(pager(), undefined, 'pager hidden when site search has <= 50 devices');
@@ -974,20 +978,23 @@ test('Clients & Sites SiteDetail pages devices across departments, searches loca
   assert.deepEqual([...moveModal.props.bulkDevices.map((d) => d.hostname)], ['SiteNeedle-PC']);
 
   // Filtering to an unselected device clears active selection entirely.
-  search().props.onChange({ target: { value: 'Office-001' } });
+  query = 'Office-001';
+  siteDevs = allSiteDevs.filter((d) => d.id === 'sd-1');
   tree = renderSite();
   assert.deepEqual(devRows(), ['sd-1']);
   assert.doesNotMatch(env.text(tree), /site\.selected/);
 
-  // Clear restores full site list; page size persists under rmm-site-devices-page-size.
-  env.walk(tree, (n) => n.type === 'Button' && env.text(n).includes('action.clear'))[0].props.onClick();
+  // Clearing ClientsScreen search restores full site list; page size persists under rmm-site-devices-page-size.
+  query = '';
+  siteDevs = allSiteDevs;
   tree = renderSite();
   env.walk(pager(), (n) => n.type === 'Select')[0].props.onChange({ target: { value: '50' } });
   tree = renderSite();
   assert.equal(devRows().length, 50);
   assert.equal(env.storage.get('rmm-site-devices-page-size'), '50');
 
-  // Focusing a department updates the header count to match that department (120, not 140).
+  // Focusing a department updates the header count to match that department (120, not 140)
+  // and prunes any selection outside that department.
   focusDept = 'g1';
   tree = renderSite();
   assert.match(env.text(tree), /site\.devices\s*·\s*120/);
