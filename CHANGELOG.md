@@ -8,11 +8,14 @@ tag.
 
 ### Added
 
-- **Pagination and search across Jobs, Checks, Policies, Scripts, Scheduled
-  tasks, and Patches > Policies.** Each screen now renders one bounded page at
-  a time (50, 100 default, 250, or 500 items per page, remembered per screen in
-  `localStorage`, matching Reports and Patches) alongside a search field with a
-  clear action and explicit empty/no-match/error states.
+- **Pagination and search across Devices, Clients & Sites, Jobs, Checks,
+  Policies, Scripts, Scheduled tasks, and Patches > Policies.** Each screen now
+  renders one bounded page at a time (50, 100 default, 250, or 500 items per
+  page, remembered per screen in `localStorage`, matching Reports and Patches)
+  alongside a search field with a clear action and explicit
+  empty/no-match/error states. List pagination bars (including Patches >
+  Compliance, Catalog, and Policies) stay hidden on a single page of 50 or
+  fewer items.
 - **Server-side list search and paging query parameters.** `GET /api/jobs` now
   supports `status`, `q`, `limit` (`1`–`500`), `offset` (`0`–`1000000`),
   `group_batches`, and `counts=0`, returning `{jobs, total, limit, offset,

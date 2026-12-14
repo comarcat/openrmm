@@ -735,6 +735,10 @@ function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLabel = t
 // Patches: 50, 100 (default), 250 or 500 items per page, remembered per list in
 // localStorage. Tampered or unexpected values always fall back to 100.
 const LIST_PAGE_SIZES = [50, 100, 250, 500];
+const MIN_LIST_PAGE_SIZE = LIST_PAGE_SIZES[0];
+function shouldShowListPager(info) {
+  return !!info && (info.total > MIN_LIST_PAGE_SIZE || info.pageCount > 1 || info.current > 0);
+}
 function readListPageSize(key) {
   try {
     const n = Number(localStorage.getItem(key));
@@ -778,7 +782,7 @@ function useListPaging(storageKey, resetKey) {
   return { page, pageSize, setPage, onPageSize };
 }
 function ListPager({ name, pageSize, onPageSize, info, onPage, standalone = false }) {
-  if (!info || !info.total) return null;
+  if (!shouldShowListPager(info)) return null;
   const bar = (
     <div data-pager={name} className={cx('flex flex-wrap items-center justify-between gap-3 px-4 min-h-11 py-1.5', !standalone && 'border-t border-line')}>
       <div className="flex items-center gap-2 text-[12px] text-muted">
@@ -803,5 +807,5 @@ Object.assign(window, {
   Button, Spinner, StatusPill, STATUS_META, statusLabel, Card, Drawer, Modal, Tabs, Field, Input, JobTimeoutField, Textarea, Select, Combobox, Toggle, inputCls,
   Avatar, RoleBadge, Kbd, Skeleton, EmptyState, ErrorBoundary, Tip, CopyButton, CodeBlock, CodeEditor, OutputBlock, Sparkline, ConfirmDialog, FormDialog,
   csvEscape, toCSV, downloadText,
-  LIST_PAGE_SIZES, readListPageSize, saveListPageSize, pageMeta, pageList, useListPaging, ListPager,
+  LIST_PAGE_SIZES, MIN_LIST_PAGE_SIZE, shouldShowListPager, readListPageSize, saveListPageSize, pageMeta, pageList, useListPaging, ListPager,
 });

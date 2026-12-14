@@ -14,6 +14,9 @@ const rmmSrc = await readFile(new URL('../src/screens-rmm.jsx', import.meta.url)
 const rmm2Src = await readFile(new URL('../src/screens-rmm2.jsx', import.meta.url), 'utf8');
 const patchesSrc = await readFile(new URL('../src/screens-patches.jsx', import.meta.url), 'utf8');
 const appSrc = await readFile(new URL('../src/app.jsx', import.meta.url), 'utf8');
+const devicesSrc = await readFile(new URL('../src/screens-devices.jsx', import.meta.url), 'utf8');
+const fleetTreeSrc = await readFile(new URL('../src/fleet-tree.jsx', import.meta.url), 'utf8');
+const deviceBulkSrc = await readFile(new URL('../src/device-bulk.jsx', import.meta.url), 'utf8');
 
 const pagingSrc = uiSrc.slice(uiSrc.indexOf('/* ------------------------------ list paging'), uiSrc.indexOf('Object.assign(window,'));
 const slice = (src, from, to) => src.slice(src.indexOf(from), to ? src.indexOf(to) : undefined);
@@ -155,7 +158,15 @@ test('shared paging helpers enforce offered page sizes, clamp out-of-range pages
   // Tampered pageSize falls back to 100.
   assert.equal(pageList(items, 0, 99999).items.length, 100);
   assert.equal(pageMeta(0, 0, 100).first, 0);
-  assert.equal(ListPager({ name: 'empty', pageSize: 100, onPageSize() {}, info: pageMeta(0, 0, 100), onPage() {} }), null);
+  // Pager stays hidden when every item fits within the minimum page size (50),
+  // and appears once total > 50 or multiple pages exist (e.g. grouped batch cap).
+  for (const n of [0, 1, 12, 50]) {
+    assert.equal(ListPager({ name: 'small', pageSize: 100, onPageSize() {}, info: pageMeta(n, 0, 100), onPage() {} }), null, `hidden for ${n} items`);
+    assert.equal(ListPager({ name: 'small-50', pageSize: 50, onPageSize() {}, info: pageMeta(n, 0, 50), onPage() {} }), null, `hidden at 50/page for ${n} items`);
+  }
+  assert.ok(ListPager({ name: 'over-min', pageSize: 100, onPageSize() {}, info: pageMeta(51, 0, 100), onPage() {} }), 'shown at 51 items even with 100/page');
+  assert.ok(ListPager({ name: 'over-min-500', pageSize: 500, onPageSize() {}, info: pageMeta(51, 0, 500), onPage() {} }), 'shown at 51 items even with 500/page so operator can switch back');
+  assert.ok(ListPager({ name: 'batch-cap', pageSize: 100, onPageSize() {}, info: { total: 10, first: 1, last: 2, current: 0, pageCount: 2, pageSize: 100 }, onPage() {} }), 'shown when server splits into >1 page');
 });
 
 test('JobsScreen pages and searches server-side, debounces search, pauses polling, handles next_offset/drain/errors and deep-link focus', () => {
@@ -288,6 +299,7 @@ test('JobsScreen pages and searches server-side, debounces search, pauses pollin
   assert.equal('status' in queries.at(-1), false);
   assert.equal('q' in queries.at(-1), false);
   assert.equal(env.walk(tree, (n) => n.type === 'BatchCard').length, 1);
+  assert.equal(pager(), undefined, 'pager hidden when total <= 50 on page 1');
 
   // Fetch error fails closed: never shows "Approval queue is clear" or stale jobs, renders error + Retry button.
   serverError = new Error('503 database unavailable');
@@ -389,11 +401,11 @@ test('ChecksScreen pages large check lists, searches by name/type/target/status 
   assert.equal(rows().length, 30);
   assert.ok(rows().includes('chk-226'));
 
-  // Search by attached policy name resets to page 1 and finds chk-226.
+  // Search by attached policy name resets to page 1, finds chk-226 and hides pager (<= 50 items).
   search().props.onChange({ target: { value: 'Print Servers' } });
   tree = env.renderWith(() => env.sandbox.ChecksScreen({}));
   assert.deepEqual(rows(), ['chk-226']);
-  assert.match(env.text(pager()), /"page":1,"pages":1/);
+  assert.equal(pager(), undefined, 'pager hidden when filtered to <= 50 checks');
   // Top summary tiles still count ALL 229 passing + 2 failing checks across the fleet.
   assert.match(env.text(tree), /\b229\b/);
 
@@ -463,11 +475,11 @@ test('TasksScreen pages scheduled tasks and searches by name, target, schedule, 
   assert.equal(rows().length, 80);
   assert.ok(rows().includes('task-151'));
 
-  // Search by library script name resets to page 1 and finds task-151.
+  // Search by library script name resets to page 1, finds task-151 and hides pager (<= 50 items).
   search().props.onChange({ target: { value: 'FixSpooler' } });
   tree = env.renderWith(() => env.sandbox.TasksScreen());
   assert.deepEqual(rows(), ['task-151']);
-  assert.match(env.text(pager()), /"page":1,"pages":1/);
+  assert.equal(pager(), undefined, 'pager hidden when filtered to <= 50 tasks');
 
   // Search by linked check name for on_check_failure task.
   search().props.onChange({ target: { value: 'Spooler Alive' } });
@@ -519,11 +531,11 @@ test('PoliciesScreen bounds mounted PolicyCard count to the page and searches by
   tree = env.renderWith(() => env.sandbox.PoliciesScreen());
   assert.equal(cards()[0], 'pol-101');
 
-  // Search by description resets to page 1.
+  // Search by description resets to page 1 and hides pager (<= 50 items).
   search().props.onChange({ target: { value: 'payment gateways' } });
   tree = env.renderWith(() => env.sandbox.PoliciesScreen());
   assert.deepEqual(cards(), ['pol-211']);
-  assert.match(env.text(pager()), /"page":1,"pages":1/);
+  assert.equal(pager(), undefined, 'pager hidden when filtered to <= 50 policies');
 
   // Non-matching search shows pol.noMatch and hides pager.
   search().props.onChange({ target: { value: 'no-such-policy' } });
@@ -580,10 +592,11 @@ test('ScriptsScreen pages the script library, searches across name/description/c
   assert.equal(cards().length, 80);
   assert.match(env.text(pager()), /"page":1,"pages":1/);
 
-  // Search by shell or description narrows within category.
+  // Search by shell or description narrows within category and hides pager (<= 50 items).
   search().props.onChange({ target: { value: 'listening sockets' } });
   tree = env.renderWith(() => env.sandbox.ScriptsScreen());
   assert.deepEqual(cards(), ['sc-146']);
+  assert.equal(pager(), undefined, 'pager hidden when filtered to <= 50 scripts');
 
   search().props.onChange({ target: { value: 'python' } });
   tree = env.renderWith(() => env.sandbox.ScriptsScreen());
@@ -644,11 +657,11 @@ test('Patches > Policies tab pages patch policies and searches by name, class, r
   tree = env.renderWith(() => env.sandbox.PoliciesTab());
   assert.equal(cards().length, 40);
 
-  // Search by KB exclusion resets to page 1.
+  // Search by KB exclusion resets to page 1 and hides pager (<= 50 items).
   search().props.onChange({ target: { value: 'KB5099999' } });
   tree = env.renderWith(() => env.sandbox.PoliciesTab());
   assert.deepEqual(cards(), ['pp-121']);
-  assert.match(env.text(pager()), /"page":1,"pages":1/);
+  assert.equal(pager(), undefined, 'pager hidden when filtered to <= 50 patch policies');
 
   // Zero matches shows patchpol.noMatch and hides pager.
   search().props.onChange({ target: { value: 'nonexistent-kb' } });
@@ -783,4 +796,241 @@ test('useQuery skips overlapping poll ticks while a request is still in flight',
   assert.equal(calls, 2, 'poll resumes once prior request settles');
   resolvers.shift()({ ok: true });
   await new Promise((r) => setImmediate(r));
+});
+
+test('DevicesScreen pages flat and tree views, hides pager at <= 50 devices, searches and shows errors', () => {
+  const mkDevices = (n) => Array.from({ length: n }, (_, i) => ({
+    id: 'dev-' + (i + 1),
+    hostname: i === 120 ? 'NeedleHost-01' : 'Host-' + String(i + 1).padStart(3, '0'),
+    description: i === 120 ? 'Core billing node' : '',
+    os: 'linux', arch: 'amd64', status: 'online', tags: [], site_id: 's1',
+  }));
+  let list = mkDevices(140);
+  let err = null;
+  let keepDataOnErr = false;
+  const env = makeEnv({
+    extra: {
+      inputCls: '',
+      DEVICE_ROLES: ['workstation', 'server'],
+      useQuery: (key) => {
+        if (key[0] === 'devices') return { data: err && !keepDataOnErr ? undefined : { devices: list }, loading: false, error: err, refetch() {} };
+        if (key[0] === 'sites-all') return { data: { sites: [{ id: 's1', client_id: 'c1', name: 'HQ' }] }, loading: false };
+        if (key[0] === 'clients-all') return { data: { clients: [{ id: 'c1', name: 'Acme' }] }, loading: false };
+        return { data: {}, loading: false };
+      },
+      useRemotePresence: () => ({}),
+      presenceSummary: () => '',
+      LoggedInUser: 'LoggedInUser',
+      RebootStatusBadge: 'RebootStatusBadge',
+      LastBoot: 'LastBoot',
+      PendingDeviceOperations: 'PendingDeviceOperations',
+      DeviceDetail: 'DeviceDetail',
+      BulkDeployModal: 'BulkDeployModal',
+      OsIcon: 'OsIcon',
+      Tip: 'Tip',
+      window: {
+        dataBus: { emit() {} },
+        ColumnPicker: 'ColumnPicker',
+        osLabel: (v) => v,
+        osFamily: () => 'Linux',
+        deviceNames: (d) => [d.hostname],
+      },
+      api: {},
+    },
+  });
+  env.run(fleetTreeSrc);
+  env.run(slice(devicesSrc, '// The Devices grid', 'function PendingDeviceOperations('));
+
+  let tree = env.renderWith(() => env.sandbox.DevicesScreen({ navigate() {} }));
+  const rows = () => env.walk(tree, (n) => n.type === 'tr' && n.props['data-agent-id']).map((n) => n.props['data-agent-id']);
+  const pager = () => env.walk(tree, (n) => n.props?.['data-pager'] === 'devices')[0];
+  const nav = (title) => env.walk(tree, (n) => n.type === 'Button' && n.props.title === title)[0];
+  const search = () => env.walk(tree, (n) => n.type === 'input' && n.props.placeholder === 'devices.searchPlaceholder')[0];
+
+  assert.equal(rows().length, 100);
+  assert.match(env.text(pager()), /"range":"1–100","total":140/);
+
+  // Page 2 shows remaining 40 devices including NeedleHost-01.
+  nav('rep.nextPage').props.onClick();
+  tree = env.renderWith(() => env.sandbox.DevicesScreen({ navigate() {} }));
+  assert.equal(rows().length, 40);
+  assert.ok(rows().includes('dev-121'));
+
+  // Search narrows to 1 device and hides pager (<= 50).
+  search().props.onChange({ target: { value: 'billing node' } });
+  tree = env.renderWith(() => env.sandbox.DevicesScreen({ navigate() {} }));
+  assert.deepEqual(rows(), ['dev-121']);
+  assert.equal(pager(), undefined, 'pager hidden when <= 50 matching devices');
+
+  // Clear restores full list; page size persists under rmm-devices-page-size.
+  env.walk(tree, (n) => n.type === 'Button' && env.text(n).includes('action.clear'))[0].props.onClick();
+  tree = env.renderWith(() => env.sandbox.DevicesScreen({ navigate() {} }));
+  env.walk(pager(), (n) => n.type === 'Select')[0].props.onChange({ target: { value: '50' } });
+  tree = env.renderWith(() => env.sandbox.DevicesScreen({ navigate() {} }));
+  assert.equal(rows().length, 50);
+  assert.equal(env.storage.get('rmm-devices-page-size'), '50');
+
+  // Fleet of <= 50 devices hides pager completely; 51 shows it.
+  list = mkDevices(50);
+  tree = env.renderWith(() => env.sandbox.DevicesScreen({ navigate() {} }));
+  assert.equal(pager(), undefined);
+  list = mkDevices(51);
+  tree = env.renderWith(() => env.sandbox.DevicesScreen({ navigate() {} }));
+  assert.ok(pager());
+
+  // Error with no cached data renders dmon.loadFailed instead of empty state.
+  err = new Error('503 backend down');
+  tree = env.renderWith(() => env.sandbox.DevicesScreen({ navigate() {} }));
+  assert.equal(env.walk(tree, (n) => n.type === 'EmptyState' && n.props.title === 'dmon.loadFailed').length, 1);
+  assert.equal(env.walk(tree, (n) => n.type === 'EmptyState' && n.props.title === 'devices.empty.title').length, 0);
+
+  // Stale-data poll error with non-matching filter renders BOTH alert banner and "no devices match".
+  keepDataOnErr = true;
+  tree = env.renderWith(() => env.sandbox.DevicesScreen({ navigate() {} }));
+  search().props.onChange({ target: { value: 'no-such-device' } });
+  tree = env.renderWith(() => env.sandbox.DevicesScreen({ navigate() {} }));
+  assert.equal(env.walk(tree, (n) => n.props?.role === 'alert').length, 1);
+  assert.equal(env.walk(tree, (n) => n.type === 'EmptyState' && n.props.title === 'devices.empty.title').length, 1);
+});
+
+test('Clients & Sites SiteDetail pages devices across departments, searches locally, scopes select-all to page and hides pager at <= 50', () => {
+  const mkSiteDevices = (n) => Array.from({ length: n }, (_, i) => ({
+    id: 'sd-' + (i + 1),
+    hostname: i === 120 ? 'SiteNeedle-PC' : 'Office-' + String(i + 1).padStart(3, '0'),
+    description: i === 120 ? 'Reception kiosk' : '',
+    os: 'windows', status: 'online', site_id: 's1',
+    group_id: i < 20 ? '' : 'g1',
+    last_seen: '2026-01-01T00:00:00Z',
+  }));
+  const env = makeEnv({
+    extra: {
+      useQuery: (key) => {
+        if (key[0] === 'groups') return { data: { groups: [{ id: 'g1', site_id: 's1', name: 'Engineering' }, { id: 'g2', site_id: 's1', name: 'Empty Dept' }] }, loading: false };
+        return { data: {}, loading: false };
+      },
+      OsIcon: 'OsIcon',
+      Dropdown: 'Dropdown',
+      MenuItem: 'MenuItem',
+      SiteEnrollTokens: 'SiteEnrollTokens',
+      EnrollCommands: 'EnrollCommands',
+      DeviceMoveModal: 'DeviceMoveModal',
+      DeviceDetail: 'DeviceDetail',
+      formatList: (xs) => xs.join(', '),
+      window: {
+        dataBus: { emit() {} },
+        NotificationRoutingPanel: 'NotificationRoutingPanel',
+        DeviceDetail: 'DeviceDetail',
+        deviceNames: (d) => [d.hostname],
+      },
+      api: {},
+    },
+  });
+  env.run(deviceBulkSrc);
+  env.run(slice(rmm2Src, 'function SiteDetail(', 'function DeviceMoveModal('));
+
+  const site = { id: 's1', client_id: 'c1', name: 'HQ' };
+  const client = { id: 'c1', name: 'Acme' };
+  let siteDevs = mkSiteDevices(140);
+  let focusDept = null;
+  const renderSite = () => env.renderWith(() => env.sandbox.SiteDetail({
+    site, client, devices: siteDevs, siteDeviceTotal: siteDevs.length,
+    clients: [client], sites: [site], query: '', focusDept,
+  }));
+
+  let tree = renderSite();
+  const devRows = () => env.walk(tree, (n) => n.type === 'div' && n.props.title === 'site.openDevice').map((n) => n.props.key);
+  const pager = () => env.walk(tree, (n) => n.props?.['data-pager'] === 'site-devices')[0];
+  const nav = (title) => env.walk(tree, (n) => n.type === 'Button' && n.props.title === title)[0];
+  const search = () => env.walk(tree, (n) => n.type === 'Input' && n.props.placeholder === 'devices.searchPlaceholder')[0];
+
+  assert.equal(devRows().length, 100);
+  assert.match(env.text(pager()), /"range":"1–100","total":140/);
+
+  // Page 2 shows remaining 40 devices (including SiteNeedle-PC) plus Empty Dept at the end.
+  nav('rep.nextPage').props.onClick();
+  tree = renderSite();
+  assert.equal(devRows().length, 40);
+  assert.ok(devRows().includes('sd-121'));
+  assert.match(env.text(tree), /Empty Dept/);
+
+  // Select-all checkbox toggles the 40 devices shown on this page (not all 140),
+  // and passes those 40 selected devices to DeviceMoveModal for hostname preview.
+  const selectAll = env.walk(tree, (n) => n.type === 'input' && n.props['aria-label'] === 'site.selectAllShown')[0];
+  selectAll.props.onChange();
+  tree = renderSite();
+  assert.match(env.text(tree), /site\.selected\{"n":40\}/);
+  let moveModal = env.walk(tree, (n) => n.type === 'DeviceMoveModal')[0];
+  assert.equal(moveModal.props.bulkCount, 40);
+  assert.equal(moveModal.props.bulkDevices.length, 40);
+
+  // Local search narrows to SiteNeedle-PC, prunes the 39 filtered-out devices
+  // from active selection (preventing hidden bulk move/delete), and hides pager (<= 50).
+  search().props.onChange({ target: { value: 'Reception kiosk' } });
+  tree = renderSite();
+  assert.deepEqual(devRows(), ['sd-121']);
+  assert.equal(pager(), undefined, 'pager hidden when site search has <= 50 devices');
+  assert.match(env.text(tree), /site\.selected\{"n":1\}/);
+  moveModal = env.walk(tree, (n) => n.type === 'DeviceMoveModal')[0];
+  assert.deepEqual([...moveModal.props.bulkDevices.map((d) => d.hostname)], ['SiteNeedle-PC']);
+
+  // Filtering to an unselected device clears active selection entirely.
+  search().props.onChange({ target: { value: 'Office-001' } });
+  tree = renderSite();
+  assert.deepEqual(devRows(), ['sd-1']);
+  assert.doesNotMatch(env.text(tree), /site\.selected/);
+
+  // Clear restores full site list; page size persists under rmm-site-devices-page-size.
+  env.walk(tree, (n) => n.type === 'Button' && env.text(n).includes('action.clear'))[0].props.onClick();
+  tree = renderSite();
+  env.walk(pager(), (n) => n.type === 'Select')[0].props.onChange({ target: { value: '50' } });
+  tree = renderSite();
+  assert.equal(devRows().length, 50);
+  assert.equal(env.storage.get('rmm-site-devices-page-size'), '50');
+
+  // Focusing a department updates the header count to match that department (120, not 140).
+  focusDept = 'g1';
+  tree = renderSite();
+  assert.match(env.text(tree), /site\.devices\s*·\s*120/);
+  focusDept = null;
+
+  // Site with <= 50 devices hides pager; 51 shows it.
+  siteDevs = mkSiteDevices(50);
+  tree = renderSite();
+  assert.equal(pager(), undefined);
+  siteDevs = mkSiteDevices(51);
+  tree = renderSite();
+  assert.ok(pager());
+});
+
+test('DeviceMoveModal lists selected hostnames for bulk moves and PatchPager fails closed on malformed info', () => {
+  const env = makeEnv({
+    extra: {
+      formatList: (xs) => xs.join(', '),
+      Modal: 'Modal',
+    },
+  });
+  env.run(slice(rmm2Src, 'function DeviceMoveModal(', 'window.ScriptsScreen ='));
+  env.run(slice(patchesSrc, 'const PATCH_PAGE_SIZES', 'function PatchDevicePanel('));
+
+  const renderModal = (bulkDevices) => env.renderWith(() => env.sandbox.DeviceMoveModal({
+    open: true, onClose() {}, onSave() {},
+    bulkCount: bulkDevices.length, bulkDevices,
+    device: { id: 'bulk', hostname: bulkDevices.length + ' devices', site_id: '', group_id: '' },
+    clients: [{ id: 'c1', name: 'Acme' }], sites: [{ id: 's1', client_id: 'c1', name: 'HQ' }], groups: [],
+  }));
+
+  const few = renderModal([{ id: '1', hostname: 'SRV-01' }, { id: '2', hostname: 'SRV-02' }]);
+  const previewFew = env.walk(few, (n) => n.props?.['data-bulk-move-devices'])[0];
+  assert.ok(previewFew, 'bulk move modal renders hostname preview');
+  assert.match(env.text(previewFew), /SRV-01, SRV-02/);
+
+  const many = renderModal(Array.from({ length: 12 }, (_, i) => ({ id: String(i), hostname: 'HOST-' + (i + 1) })));
+  const previewMany = env.walk(many, (n) => n.props?.['data-bulk-move-devices'])[0];
+  assert.match(env.text(previewMany), /site\.andMore.*"n":4/);
+  assert.match(env.text(previewMany), /HOST-8/);
+  assert.doesNotMatch(env.text(previewMany), /HOST-9/);
+
+  // PatchPager fails closed on malformed/NaN info objects.
+  assert.equal(env.sandbox.PatchPager({ name: 'bad', pageSize: 100, onPageSize() {}, info: {}, onPage() {} }), null);
+  assert.equal(env.sandbox.PatchPager({ name: 'nan', pageSize: 100, onPageSize() {}, info: { total: NaN, pageCount: NaN, current: NaN }, onPage() {} }), null);
 });

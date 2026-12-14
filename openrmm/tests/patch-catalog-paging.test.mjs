@@ -124,8 +124,8 @@ test('each list and each search starts at its first page and pages its own rows'
   ui.render();
   ui.search().props.onChange({ target: { value: 'Update 00' } });
   ui.render();
-  assert.match(ui.pagerText(), /"page":1,"pages":1/);
-  assert.match(ui.pagerText(), /"total":33/);
+  assert.equal(ui.shown().length, 33);
+  assert.equal(ui.pager(), undefined, 'pager hidden when filtered down to <= 50 rows');
   assert.ok(ui.shown().every((id) => Number(id.slice(2)) < 100 && Number(id.slice(2)) % 3 === 0));
 });
 
@@ -160,16 +160,24 @@ test("actions on a later page act on that page's own rows", async () => {
   assert.deepEqual(ui.calls, [['p-120', 'approve']]);
 });
 
-test('an empty or one-page catalog has no pager surprises', () => {
+test('an empty or up-to-50 catalog hides the pager; 51+ shows it', () => {
   const none = harness({ patches: [] });
   none.render();
   assert.equal(none.pager(), undefined, 'no pager under the empty state');
   const few = harness({ patches: catalog(3) });
   few.render();
   assert.equal(few.shown().length, 3);
-  assert.match(few.pagerText(), /"range":"1–3","total":3/);
-  assert.equal(few.nav('rep.prevPage').props.disabled, true);
-  assert.equal(few.nav('rep.nextPage').props.disabled, true);
+  assert.equal(few.pager(), undefined, 'no pager for 3 items');
+  const atMin = harness({ patches: catalog(50) });
+  atMin.render();
+  assert.equal(atMin.shown().length, 50);
+  assert.equal(atMin.pager(), undefined, 'no pager at minimum page size (50)');
+  const overMin = harness({ patches: catalog(51) });
+  overMin.render();
+  assert.equal(overMin.shown().length, 51);
+  assert.match(overMin.pagerText(), /"range":"1–51","total":51/);
+  assert.equal(overMin.nav('rep.prevPage').props.disabled, true);
+  assert.equal(overMin.nav('rep.nextPage').props.disabled, true);
 });
 
 test('the operating-system filter narrows the rows and the list counts, and starts at page 1', () => {
@@ -192,7 +200,7 @@ test('the operating-system filter narrows the rows and the list counts, and star
   assert.equal(ui.osSelect().props.value, 'Windows');
   assert.equal(ui.shown().length, 30);
   assert.ok(ui.shown().every((id) => Number(id.slice(2)) > 1000 && Number(id.slice(2)) < 2000));
-  assert.match(ui.pagerText(), /"page":1,"pages":1/, 'a new system starts at the first page');
+  assert.equal(ui.pager(), undefined, 'pager hidden when Windows filter has <= 50 rows');
   assert.match(ui.text(ui.listButton('all')), /\b30\b/, 'the list counts follow the chosen system');
   assert.match(ui.text(ui.listButton('approved')), /\b15\b/);
 

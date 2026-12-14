@@ -240,6 +240,8 @@ function DevicesScreen({ navigate }) {
     siteDir: sort.key === 'site' ? sort.dir : 'asc',
     deptDir: sort.key === 'department' ? sort.dir : 'asc',
   }) : filtered.map((row) => ({ kind: 'agent', key: 'agent:' + row.id, row }));
+  const paging = useListPaging('rmm-devices-page-size', filterKey + '\n' + sort.key + ':' + sort.dir + '\n' + tree.mode);
+  const paged = window.FleetTree.page(entries, paging.page, paging.pageSize);
   // A sortable header cell (a render helper, not a component, so the header
   // keeps its focus across renders).
   const sortTh = (k, label, className = 'px-3') => (
@@ -262,6 +264,7 @@ function DevicesScreen({ navigate }) {
             <Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
             <input value={q} onChange={(e) => setQ(e.target.value)}  placeholder={t('devices.searchPlaceholder')} className={cx(inputCls, 'pl-9')} />
           </div>
+          {q && <Button variant="ghost" onClick={() => setQ('')}>{t('action.clear')}</Button>}
           <Select value={osF} onChange={(e) => setOsF(e.target.value)} className="w-auto min-w-[120px]">
             <option value="all">{t('devices.filter.allOs')}</option><option>Windows</option><option>macOS</option><option>Linux</option>
           </Select>
@@ -295,6 +298,13 @@ function DevicesScreen({ navigate }) {
 
       <PendingDeviceOperations devices={devices} sites={sites} groups={groups} />
 
+      {devicesQ.error && devices.length > 0 && (
+        <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{devicesQ.error.message && <div className="text-[12px] opacity-90">{devicesQ.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={devicesQ.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
+
       <Card className="overflow-hidden">
         <table className="w-full text-left">
           <thead>
@@ -317,7 +327,7 @@ function DevicesScreen({ navigate }) {
             {devicesQ.loading && Array.from({ length: 6 }).map((_, i) => (
               <tr key={i}><td className="px-4 py-3" colSpan={visibleCount}><Skeleton className="h-5 w-full" /></td></tr>
             ))}
-            {!devicesQ.loading && entries.map((entry) => {
+            {!devicesQ.loading && paged.entries.map((entry) => {
               if (entry.kind !== 'agent') return <window.FleetTree.GroupRow key={entry.key} node={entry} colSpan={visibleCount} onToggle={tree.toggle} />;
               const d = entry.row;
               return <tr key={entry.key} data-agent-id={d.id} onClick={() => setSelected(d.id)} className="cursor-pointer hover:bg-elevated/50 transition group">
@@ -344,7 +354,12 @@ function DevicesScreen({ navigate }) {
             })}
           </tbody>
         </table>
-        {!devicesQ.loading && filtered.length === 0 && <EmptyState icon="devices" title={t('devices.empty.title')} msg={t('devices.empty.msg')} />}
+        {!devicesQ.loading && devicesQ.error && devices.length === 0 && (
+          <EmptyState icon="alert" title={t('dmon.loadFailed')} msg={devicesQ.error.message}
+            action={<Button variant="secondary" icon="refresh" onClick={devicesQ.refetch}>{t('action.retry')}</Button>} />
+        )}
+        {!devicesQ.loading && (!devicesQ.error || devices.length > 0) && filtered.length === 0 && <EmptyState icon="devices" title={t('devices.empty.title')} msg={t('devices.empty.msg')} />}
+        {!devicesQ.loading && <ListPager name="devices" pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       </Card>
 
       <DeviceDetail id={selected} onClose={() => setSelected(null)} navigate={navigate} sites={sites} clients={clients} />

@@ -183,6 +183,7 @@ function savePageSize(key, n) {
 }
 // info: { total, first, last, current, pageCount }, current counted from 0.
 function PatchPager({ name, pageSize, onPageSize, info, onPage }) {
+  if (!info || !(info.total > PATCH_PAGE_SIZES[0] || info.pageCount > 1 || info.current > 0)) return null;
   return (
     <div data-pager={name} className="flex flex-wrap items-center justify-between gap-3 px-4 min-h-11 py-1.5 border-t border-line">
       <div className="flex items-center gap-2 text-[12px] text-muted">
@@ -538,9 +539,11 @@ function PoliciesTab() {
               </div>
             </Card>
             ))}
-            <Card className="overflow-hidden">
-              <PatchPager name="patch-policies" pageSize={pageSize} onPageSize={changePageSize} info={{ total: filtered.length, first: firstShown, last: lastShown, current, pageCount }} onPage={setPage} />
-            </Card>
+            {(filtered.length > PATCH_PAGE_SIZES[0] || pageCount > 1 || current > 0) && (
+              <Card className="overflow-hidden">
+                <PatchPager name="patch-policies" pageSize={pageSize} onPageSize={changePageSize} info={{ total: filtered.length, first: firstShown, last: lastShown, current, pageCount }} onPage={setPage} />
+              </Card>
+            )}
           </>)}
       {editing && <PolicyModal policy={editing} onClose={() => setEditing(null)} />}
       {activating && <PatchPolicyActivation policy={activating} onClose={() => setActivating(null)} />}

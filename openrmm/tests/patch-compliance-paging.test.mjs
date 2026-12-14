@@ -194,7 +194,8 @@ test('Scan all still covers every device the filter leaves, not only the page', 
   assert.equal(ui.calls[0][1].length, 230);
 });
 
-test('no devices: the empty state, and no pager', () => {
-  const ui = harness({ rows: [] });
-  assert.equal(ui.pager(), undefined);
+test('no devices or up to minimum page size: no pager; above 50: pager shown', () => {
+  assert.equal(harness({ rows: [] }).pager(), undefined);
+  assert.equal(harness({ rows: devices('h', 50) }).pager(), undefined);
+  assert.ok(harness({ rows: devices('h', 51) }).pager());
 });

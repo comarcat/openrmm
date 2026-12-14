@@ -159,6 +159,11 @@ const pagedPatchPolicies = Array.from({ length: 125 }, (_, i) => ({
   enabled: true, auto_approve: ['security'], auto_approve_age_days: 3, exclusions: [],
   window_days: [0], window_start_min: 60, window_end_min: 180, timezone: 'UTC', reboot: 'if_required',
 }));
+const pagedDevices = Array.from({ length: 125 }, (_, i) => ({
+  id: 'pdev-' + (i + 1), hostname: i === 120 ? 'ZNeedleDevice-121' : 'PagedDev-' + String(i + 1).padStart(3, '0'),
+  description: i === 120 ? 'ZNeedleDevice desc' : '', os: 'linux', arch: 'amd64', status: 'online',
+  tags: [], site_id: 'psite-1', group_id: i < 20 ? '' : 'pgrp-1', last_seen: '2026-01-01T00:00:00Z',
+}));
 const patchFindings = [{ patch_id: 'patch-openssl', identifier: 'openssl', title: 'OpenSSL security update', classification: 'security', status: 'missing' }];
 
 const server = createServer(async (req, res) => {
@@ -206,6 +211,11 @@ const server = createServer(async (req, res) => {
         if (/^\/api\/policies\/ppol-\d+\/assignments$/.test(pathname)) return json(res, 200, { assignments: [] });
         if (pathname === '/api/scripts') return json(res, 200, { scripts: pagedScripts, total: pagedScripts.length });
         if (pathname === '/api/patch-policies') return json(res, 200, { policies: pagedPatchPolicies, total: pagedPatchPolicies.length });
+        if (pathname === '/api/devices') return json(res, 200, { devices: pagedDevices });
+        if (pathname === '/api/clients') return json(res, 200, { clients: [{ id: 'pclient-1', name: 'Paged Client' }] });
+        if (pathname === '/api/sites') return json(res, 200, { sites: [{ id: 'psite-1', client_id: 'pclient-1', name: 'Paged HQ' }] });
+        if (pathname === '/api/groups') return json(res, 200, { groups: [{ id: 'pgrp-1', site_id: 'psite-1', name: 'Operations' }] });
+        if (pathname === '/api/enroll-tokens') return json(res, 200, []);
       }
       if (patchScanScenario) {
         if (pathname === '/api/reports/compliance') return json(res, 200, { rows: [
@@ -560,7 +570,7 @@ async function listPagingSearchBrowserFlow() {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, value);
     el.dispatchEvent(new Event('change', { bubbles: true }));
   };
-  const verifyScreen = async (navLabel, pagerName, searchPlaceholder, needleText, extraTab) => {
+  const verifyScreen = async (navLabel, pagerName, searchPlaceholder, needleText, extraTab, emptyText = 'No matches') => {
     (await wait(() => navBtn(navLabel), 'nav ' + navLabel)).click();
     if (extraTab) {
       (await wait(() => [...document.querySelectorAll('main button')].find((el) => el.textContent.trim() === extraTab), 'tab ' + extraTab)).click();
@@ -573,19 +583,35 @@ async function listPagingSearchBrowserFlow() {
     await wait(() => pager()?.textContent.includes('1–50') && pager()?.textContent.includes('Page 1 of 3'), pagerName + ' page size 50');
     const input = await wait(() => document.querySelector(`input[placeholder*="${searchPlaceholder}"]`), pagerName + ' search input');
     typeIn(input, needleText);
-    await wait(() => pager()?.textContent.includes('1–1') && pager()?.textContent.includes('Page 1 of 1') && document.body.textContent.includes(needleText), pagerName + ' filtered');
+    await wait(() => !pager() && document.body.textContent.includes(needleText), pagerName + ' filtered');
     typeIn(input, 'no-such-row-ever');
-    await wait(() => !pager() && document.body.textContent.includes('No matches'), pagerName + ' empty search');
+    await wait(() => !pager() && document.body.textContent.includes(emptyText), pagerName + ' empty search');
     typeIn(input, '');
     await wait(() => pager()?.textContent.includes('1–50'), pagerName + ' restored');
   };
 
+  await verifyScreen('Devices', 'devices', 'Search hostname', 'ZNeedleDevice-121', undefined, 'No devices match');
   await verifyScreen('Jobs', 'jobs', 'Search jobs', 'NeedleJob');
   await verifyScreen('Checks', 'checks', 'Search checks', 'NeedleCheck');
   await verifyScreen('Scheduled tasks', 'tasks', 'Search scheduled tasks', 'NeedleTask');
   await verifyScreen('Policies', 'policies', 'Search policies', 'NeedlePolicy');
   await verifyScreen('Scripts', 'scripts', 'Search scripts', 'NeedleScript');
   await verifyScreen('Patches', 'patch-policies', 'Search patch policies', 'NeedlePatchPol', 'Policies');
+
+  // Clients & Sites -> site devices pagination and local search
+  (await wait(() => navBtn('Clients & Sites'), 'nav Clients & Sites')).click();
+  (await wait(() => [...document.querySelectorAll('main button')].find((el) => el.textContent.includes('Paged HQ')), 'select Paged HQ')).click();
+  const sitePager = () => document.querySelector('[data-pager="site-devices"]');
+  await wait(() => sitePager()?.textContent.includes('1–100') && sitePager()?.textContent.includes('125'), 'site-devices page 1');
+  sitePager().querySelector('button[title="Next page"]').click();
+  await wait(() => sitePager()?.textContent.includes('101–125') && document.body.textContent.includes('ZNeedleDevice-121'), 'site-devices page 2');
+  choose(sitePager().querySelector('select'), '50');
+  await wait(() => sitePager()?.textContent.includes('1–50') && sitePager()?.textContent.includes('Page 1 of 3'), 'site-devices page size 50');
+  const siteSearch = await wait(() => document.querySelector('input[placeholder*="Search hostname"]'), 'site-devices search input');
+  typeIn(siteSearch, 'ZNeedleDevice-121');
+  await wait(() => !sitePager() && document.body.textContent.includes('ZNeedleDevice-121'), 'site-devices filtered hides pager');
+  typeIn(siteSearch, '');
+  await wait(() => sitePager()?.textContent.includes('1–50'), 'site-devices restored');
 
   document.documentElement.dataset.listPagingE2e = 'passed';
   return true;

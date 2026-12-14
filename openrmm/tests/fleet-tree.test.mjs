@@ -37,6 +37,8 @@ function harness(screen = 'devices', { org = true, storage = new Map(), userId =
     t: (key) => key, tn: (key, n) => `${key} ${n}`, timeAgo: (v) => v, formatList: (v) => v.join(', '),
     cx: (...v) => v.filter(Boolean).join(' '), inputCls: '', DEVICE_ROLES: [],
     localStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    useListPaging: () => ({ page: 0, pageSize: 100, setPage() {}, onPageSize() {} }),
+    ListPager: () => null,
     window: { dataBus: { emit() {} }, ColumnPicker: 'ColumnPicker', RebootStatusBadge: 'RebootStatusBadge', osLabel: (v) => v, osFamily: (v) => v, deviceNames },
     api: new Proxy({}, { get: (_, name) => async (...args) => { calls.push({ name, args }); return {}; } }),
     ...Object.fromEntries(['Page', 'PageHeader', 'Card', 'Icon', 'Input', 'Button', 'Select', 'Skeleton', 'EmptyState', 'OsIcon', 'StatusPill', 'ComplianceBadge', 'PatchScanSummary', 'ConfirmDialog', 'PendingDeviceOperations', 'DeviceDetail', 'BulkDeployModal', 'Tip'].map((v) => [v, v])),
