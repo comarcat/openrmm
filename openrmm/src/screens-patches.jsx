@@ -118,7 +118,7 @@ function PatchesScreen({ navigate }) {
     ...(can('patches.policies.manage') ? [{ value: 'policies', label: t('patches.tab.policies') }] : []),
   ];
   return (
-    <div className="p-5 max-w-[1400px] mx-auto">
+    <div className="p-5">
       <div className="mb-4">
         <h1 className="text-[18px] font-semibold text-ink">{t('title.patches')}</h1>
         <p className="text-[13px] text-muted mt-0.5">{t('patches.subtitle')}</p>
@@ -305,7 +305,7 @@ function ComplianceTab({ navigate } = {}) {
         : !rows.length ? <EmptyState icon="shield" title={t('patches.noDevices')} msg={t('patches.noDevicesMsg')} />
           : (<>
             <div className="overflow-auto scroll-area max-h-[calc(100vh-260px)]">
-              <table className="w-full text-[12.5px] border-collapse">
+              <table className="w-full text-[12.5px] border-collapse whitespace-nowrap">
                 <thead className="sticky top-0 bg-elevated/95 backdrop-blur-sm text-left text-faint">
                   <tr>
                     {sortTh('hostname', t('patches.col.host'))}
@@ -333,7 +333,7 @@ function ComplianceTab({ navigate } = {}) {
                           : r.hostname}
                       </td>
                       <td className="px-3 py-2 truncate max-w-[220px]" title={r.description || undefined}>{r.description?.trim() ? <span className="text-ink">{r.description}</span> : <span className="text-faint">—</span>}</td>
-                      <td className="px-3 py-2"><span className="inline-flex items-center gap-1.5"><OsIcon os={r.os} />{r.os}</span></td>
+                      <td className="px-3 py-2"><span className="inline-flex items-center gap-1.5 max-w-[170px]" title={r.os || undefined}><OsIcon os={r.os} className="shrink-0" /><span className="truncate min-w-0">{window.osLabel(r.os)}</span></span></td>
                       <td className="px-3 py-2"><ComplianceBadge s={r.status} /></td>
                       <td className="px-3 py-2 tabular">{r.missing_total}</td>
                       <td className={cx('px-3 py-2 tabular', r.missing_security > 0 && 'text-bad font-semibold')}>{r.missing_security}</td>
@@ -343,7 +343,7 @@ function ComplianceTab({ navigate } = {}) {
                       <td className="px-3 py-2 text-faint whitespace-nowrap"><PatchScanSummary state={r.scan_state} lastScan={r.last_scan} compact expanded={rowOpen(r.agent_id)} onToggle={() => toggleRow(r.agent_id)} /></td>
                       <td className="px-3 py-2 text-right whitespace-nowrap">{can('patches.manage') && (
                         <span className="inline-flex gap-1.5 justify-end">
-                          <Button size="sm" variant="ghost" icon="refresh" disabled={r.scan_state?.status === 'pending'} onClick={() => scan(r.agent_id)}>{t('dpatch.scan')}</Button>
+                          <Button size="sm" variant="ghost" icon="refresh" aria-label={t('dpatch.scan')} title={t('dpatch.scan')} disabled={r.scan_state?.status === 'pending'} onClick={() => scan(r.agent_id)} />
                           <Button size="sm" variant="primary" icon="download" disabled={!r.approved} title={r.approved ? '' : t('patches.approveFirst')} onClick={() => install(r)}>{r.approved ? t('patches.installN', { n: r.approved }) : t('patches.install')}</Button>
                           {r.reboot_pending && <Button size="sm" variant="secondary" icon="refresh" onClick={() => setRebootRow(r)}>{t('reboot.button')}</Button>}
                         </span>

@@ -30,7 +30,7 @@ function harness({ rows = [], stored = {} } = {}) {
     localStorage: { getItem: (k) => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, v) },
     t: (key, values) => key + (values ? JSON.stringify(values) : ''), tn: (key, n) => key + ':' + n, tEnum: (key, value) => key + '.' + value,
     cx: (...args) => args.filter(Boolean).join(' '), timeAgo: (v) => 'ago:' + v, Date,
-    window: { dataBus: { emit() {} }, RebootStatusBadge: 'RebootStatusBadge' },
+    window: { dataBus: { emit() {} }, RebootStatusBadge: 'RebootStatusBadge', osLabel: (os) => os },
     ...Object.fromEntries(['Card', 'Button', 'Icon', 'Input', 'Select', 'Skeleton', 'EmptyState', 'OsIcon', 'ConfirmDialog', 'ComplianceBadge'].map((name) => [name, name])),
   };
   vm.createContext(sandbox);

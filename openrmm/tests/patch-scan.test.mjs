@@ -18,7 +18,7 @@ function harness({ state, patches = [], rows = [], failure = false, outcomes = {
     api: Object.fromEntries(['scanDevicePatches', 'scanFleetPatches'].map((name) => [name, async (...args) => { calls.push({ name, args: JSON.parse(JSON.stringify(args)) }); if (failure) throw new Error('conflict'); return outcomes; }])),
     t: (key, values) => key + (values ? JSON.stringify(values) : ''), tn: (key) => key, tEnum: (key, value) => key + '.' + value,
     cx: (...args) => args.filter(Boolean).join(' '), timeAgo: (v) => v, Date,
-    window: { dataBus: { emit() {} } },
+    window: { dataBus: { emit() {} }, osLabel: (os) => os },
     ...Object.fromEntries(['Card', 'Button', 'Icon', 'Input', 'Select', 'Skeleton', 'EmptyState', 'OsIcon', 'ConfirmDialog'].map((name) => [name, name])),
   };
   vm.createContext(sandbox);

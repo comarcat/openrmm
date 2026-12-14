@@ -17,7 +17,7 @@ function harness(rows, { can = () => true, queries = {}, navigate = () => {} } =
     useQuery: (key, fetcher) => { if (key[0] !== 'compliance') fetched.push([key[0], fetcher]); return { data: key[0] === 'compliance' ? { rows } : queries[key[0]] }; },
     useToast: () => ({ info() {}, error() {} }),
     t: (key) => key, timeAgo: (v) => v, cx: (...values) => values.filter(Boolean).join(' '),
-    window: { dataBus: { emit() {} }, DeviceDetail: 'DeviceDetail' },
+    window: { dataBus: { emit() {} }, DeviceDetail: 'DeviceDetail', osLabel: (os) => (os === 'linux' ? 'Linux' : os) },
     api: Object.fromEntries(['scanDevicePatches', 'scanFleetPatches', 'installDevicePatches', 'rebootDevice'].map((name) => [name, async (...args) => {
       calls.push({ name, args });
       return { dispatched: 1 };
@@ -65,9 +65,18 @@ test('all data headers sort with natural text, numeric counts, actual time and s
 test('descriptions render with tooltip and fallback; search matches hostname or description', () => {
   const ui = harness(rows);
   assert.ok(ui.find((n) => n.type === 'td' && n.props.title === 'Room 10' && n.props.className.includes('truncate')).length);
-  // A hostname stays on one line: a crowded table used to break it at its
-  // hyphens, one piece per line.
-  for (const row of ui.rows()) assert.match(row.children.flat(Infinity)[0].props.className, /\bwhitespace-nowrap\b/);
+  // Every cell stays on one line: a crowded table used to break hostnames at
+  // their hyphens, OS names and badges, one piece per line. A long OS name is
+  // cut short with its full text in a tooltip, as in Devices.
+  const table = ui.find((n) => n.type === 'table')[0];
+  assert.match(table.props.className, /\bwhitespace-nowrap\b/);
+  const twoCell = ui.rows().find((r) => r.props['data-agent-id'] === 'two').children.flat(Infinity)[2];
+  const osBox = twoCell.children.flat(Infinity)[0];
+  assert.equal(osBox.props.title, 'linux');
+  assert.match(osBox.props.className, /\bmax-w-\[170px\]/);
+  const osText = osBox.children.flat(Infinity).find((n) => n.type === 'span');
+  assert.match(osText.props.className, /\btruncate\b/);
+  assert.deepEqual(osText.children.flat(Infinity), ['Linux']);
   const emptyRow = ui.rows().find((r) => r.props['data-agent-id'] === 'empty');
   assert.equal(emptyRow.children.flat(Infinity)[1].children[0].children[0], '—');
   ui.search('ROOM 10'); assert.deepEqual(ui.rows().map((r) => r.props['data-agent-id']), ['ten']);
@@ -80,7 +89,10 @@ test('sorted and filtered rows keep scan/install/reboot and bulk scan targets at
   ui.sort('patches.col.missing'); ui.sort('patches.col.missing');
   assert.equal(ui.rows()[0].props['data-agent-id'], 'ten');
   ui.search('ROOM 10');
-  await ui.find((n) => n.type === 'Button' && n.children.includes('dpatch.scan'))[0].props.onClick();
+  // The row's scan is an icon button named for screen readers and tooltips.
+  const rowScan = ui.find((n) => n.type === 'Button' && n.props['aria-label'] === 'dpatch.scan')[0];
+  assert.equal(rowScan.props.title, 'dpatch.scan');
+  await rowScan.props.onClick();
   await ui.find((n) => n.type === 'Button' && n.children.includes('patches.installN'))[0].props.onClick();
   ui.find((n) => n.type === 'Button' && n.children.includes('reboot.button'))[0].props.onClick(); ui.render();
   await ui.find((n) => n.type === 'ConfirmDialog')[0].props.onConfirm();

@@ -890,6 +890,8 @@ async function patchComplianceBrowserFlow() {
   };
   const button = (label, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === label);
   const rows = () => [...document.querySelectorAll('tbody tr[data-agent-id]')];
+  // A row's scan is an icon button, named by its aria-label.
+  const scanButton = (root) => root?.querySelector('button[aria-label="Scan"]');
   const order = () => rows().map((r) => r.cells[0].textContent).join(',');
   const assert = (condition, message) => { if (!condition) throw new Error(message); };
   (await wait(() => button('Patches'))).click();
@@ -916,11 +918,11 @@ async function patchComplianceBrowserFlow() {
   };
   filter('ROOM 2');
   await wait(() => order() === 'ALPHA-WS');
-  button('Scan', rows()[0]).click();
+  scanButton(rows()[0]).click();
   await wait(() => document.body.textContent.includes('Scan requested'));
   filter('BETA-SRV');
   await wait(() => order() === 'BETA-SRV');
-  button('Scan', rows()[0]).click();
+  scanButton(rows()[0]).click();
   await wait(() => document.body.textContent.includes('Device offline'));
   document.documentElement.dataset.patchComplianceE2e = 'passed';
   return true;
@@ -930,6 +932,7 @@ async function patchScanFreshnessBrowserFlow() {
   const wait = async (fn) => { for (let i = 0; i < 180; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); } throw new Error('Patch scan E2E timed out: ' + fn.toString()); };
   const button = (text, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
   const row = (name) => [...document.querySelectorAll('tbody tr')].find((tr) => tr.textContent.includes(name));
+  const scanButton = (root) => root?.querySelector('button[aria-label="Scan"]');
   (await wait(() => button('Patches'))).click();
   await wait(() => row('SMOKE-PC') && row('LEGACY-CLEAN'));
   if (!row('SMOKE-PC').textContent.includes('Critical')) throw new Error('Known security finding hidden');
@@ -937,12 +940,12 @@ async function patchScanFreshnessBrowserFlow() {
   if (!row('LEGACY-CLEAN').querySelector('[data-patch-freshness="unverified"]')) throw new Error('Legacy freshness missing');
   const refresh = [...document.querySelectorAll('label')].find((el) => el.textContent.includes('Refresh package metadata'))?.querySelector('input');
   if (!refresh) throw new Error('Fresh scan option missing'); refresh.click();
-  (await wait(() => button('Scan', row('SMOKE-PC')))).click();
+  (await wait(() => scanButton(row('SMOKE-PC')))).click();
   await wait(() => document.body.textContent.includes('patch scan already pending'));
   if (document.body.textContent.includes('Scan requested')) throw new Error('Conflict announced success');
-  (await wait(() => button('Scan', row('SMOKE-PC')))).click();
+  (await wait(() => scanButton(row('SMOKE-PC')))).click();
   await wait(() => row('SMOKE-PC')?.querySelector('[data-patch-freshness="pending"]'));
-  if (!button('Scan', row('SMOKE-PC')).disabled) throw new Error('Pending scan can be dispatched twice');
+  if (!scanButton(row('SMOKE-PC')).disabled) throw new Error('Pending scan can be dispatched twice');
   // The per-device view reads the same failure and preserves the known finding.
   await new Promise((r) => setTimeout(r, 650));
   (await wait(() => button('Devices'))).click();
