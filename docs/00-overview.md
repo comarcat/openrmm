@@ -28,7 +28,7 @@ just read-only device queries and scripts an administrator released in advance
 
 ## What is built (this repo)
 
-As of v0.14.0, verified end-to-end against PostgreSQL:
+As of v0.14.1, verified end-to-end against PostgreSQL:
 
 - Agent enrollment + persistent WebSocket + heartbeat + inventory.
 - Job lifecycle: propose → **human approval** → dispatch → result, fully audited.

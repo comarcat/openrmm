@@ -6,6 +6,8 @@ tag.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-14
+
 ### Added
 
 - **Pagination and search across Devices, Clients & Sites, Jobs, Checks,
@@ -15,7 +17,7 @@ tag.
   alongside a search field with a clear action and explicit
   empty/no-match/error states. List pagination bars (including Patches >
   Compliance, Catalog, and Policies) stay hidden on a single page of 50 or
-  fewer items.
+  fewer items ([#380](https://github.com/openrmm-project/openrmm/pull/380)).
 - **Server-side list search and paging query parameters.** `GET /api/jobs` now
   supports `status`, `q`, `limit` (`1`–`500`), `offset` (`0`–`1000000`),
   `group_batches`, and `counts=0`, returning `{jobs, total, limit, offset,
@@ -24,7 +26,7 @@ tag.
   intact. `GET /api/checks`, `GET /api/tasks`, `GET /api/policies`,
   `GET /api/scripts` (also `category`), and `GET /api/patch-policies` accept
   optional `q`, `limit`, and `offset` parameters while remaining backward
-  compatible when omitted.
+  compatible when omitted ([#380](https://github.com/openrmm-project/openrmm/pull/380)).
 - **A failed-update alert says what failed and opens the device.** The
   `patch_failure` alert used to read only "N update(s) failed to install on
   HOST". It now names the updates (title and KB, up to three, then "and N
@@ -37,7 +39,8 @@ tag.
   control or invisible characters, and cut to a bounded length. A different
   set of failed updates now counts as a new occurrence; the same ones seen
   again do not, so alerts already open count one more occurrence once after
-  the upgrade, without a notification.
+  the upgrade, without a notification. Thanks to ryantgrimes for the
+  contribution in [#383](https://github.com/openrmm-project/openrmm/pull/383).
 
 ### Fixed
 
@@ -48,8 +51,8 @@ tag.
   title and version from that line ("macOS 27.2.1", "Safari 18.1") and reports
   the version as well. The server tidies titles from agents that still send
   the whole line, and replaces a title already stored that way at the next
-  scan.
-
+  scan. Thanks to ryantgrimes for the contribution in
+  [#385](https://github.com/openrmm-project/openrmm/pull/385).
 - **Patches > Compliance keeps every cell on one line.** When the table was
   short of room, the browser narrowed the columns that could wrap: hostnames
   broke at their hyphens (`AT-` / `REC-` / `01`), and OS names, status and
@@ -58,7 +61,9 @@ tag.
   tooltip, and a Mac reads macOS, as in Devices. The Patches page uses the
   full window width, as Devices does, and each row's Scan is an icon button
   (with a tooltip and a screen-reader name). So the table fits in a 1920 px
-  window in English and Portuguese, and scrolls sideways in narrower ones.
+  window in English and Portuguese, and scrolls sideways in narrower ones
+  ([#379](https://github.com/openrmm-project/openrmm/pull/379),
+  [#384](https://github.com/openrmm-project/openrmm/pull/384)).
 - **Scoped job visibility and approval-queue paging.** `GET /api/jobs` now
   enforces device access scope in SQL before `LIMIT`/`OFFSET`, so restricted
   users no longer lose older in-scope jobs behind newer activity on other
@@ -66,13 +71,27 @@ tag.
   `JobsScreen` debounces search input, pauses live polling while searching or
   on later pages, returns to page 1 when the approval queue drains to zero so
   live updates resume, and surfaces API load errors instead of showing an empty
-  queue.
+  queue ([#380](https://github.com/openrmm-project/openrmm/pull/380)).
 - **Redacted search filtering on shared checks and tasks.** Searching checks or
   scheduled tasks via `?q=` runs strictly after attachment redaction so
-  restricted principals cannot infer out-of-scope policy or device attachments.
+  restricted principals cannot infer out-of-scope policy or device attachments
+  ([#380](https://github.com/openrmm-project/openrmm/pull/380)).
 - **Invalid search input validation.** List endpoints reject non-UTF-8 and
   embedded NUL bytes in `q` and `category` with HTTP 400 instead of reaching
-  PostgreSQL.
+  PostgreSQL ([#380](https://github.com/openrmm-project/openrmm/pull/380)).
+
+### Upgrade notes
+
+- No database migration.
+- Update the agents to `0.14.1` (they self-update from `/dl/`): a Mac then
+  reads each update's name and version itself. The server already tidies the
+  names older Mac agents send, so Macs read clean names before they update.
+  Nothing else in the agent changed, and the native remote component is
+  unchanged.
+- `GET /api/jobs` now answers `400` to a `limit` outside `1`–`500` or an
+  `offset` outside `0`–`1000000`, where it used to fall back to 100 jobs. Its
+  response keeps the `jobs` array and adds paging fields. The other list
+  endpoints answer as before when called without `q`, `limit` or `offset`.
 
 ## [0.14.0] - 2026-12-12
 

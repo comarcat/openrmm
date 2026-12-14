@@ -44,7 +44,7 @@ import (
 // release whose capabilities this source actually has: the server gates features
 // on this string, so an agent that under-reports is refused work it can do, and
 // one that over-reports is handed work it cannot.
-var agentVersion = "0.14.0"
+var agentVersion = "0.14.1"
 
 type state struct {
 	AgentID               string `json:"agent_id"`

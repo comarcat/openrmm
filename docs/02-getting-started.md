@@ -240,7 +240,7 @@ The `artifacts` build target packages a published `deploy/public` into an image
 that copies itself into a volume:
 
 ```bash
-docker build --target artifacts -t openrmm-artifacts:v0.14.0 .
+docker build --target artifacts -t openrmm-artifacts:v0.14.1 .
 ```
 
 Run it as an initContainer writing to a volume the web container mounts at
