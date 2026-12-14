@@ -65,6 +65,9 @@ test('all data headers sort with natural text, numeric counts, actual time and s
 test('descriptions render with tooltip and fallback; search matches hostname or description', () => {
   const ui = harness(rows);
   assert.ok(ui.find((n) => n.type === 'td' && n.props.title === 'Room 10' && n.props.className.includes('truncate')).length);
+  // A hostname stays on one line: a crowded table used to break it at its
+  // hyphens, one piece per line.
+  for (const row of ui.rows()) assert.match(row.children.flat(Infinity)[0].props.className, /\bwhitespace-nowrap\b/);
   const emptyRow = ui.rows().find((r) => r.props['data-agent-id'] === 'empty');
   assert.equal(emptyRow.children.flat(Infinity)[1].children[0].children[0], '—');
   ui.search('ROOM 10'); assert.deepEqual(ui.rows().map((r) => r.props['data-agent-id']), ['ten']);

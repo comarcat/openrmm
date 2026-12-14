@@ -264,7 +264,7 @@ function ComplianceTab({ navigate } = {}) {
   const entries = paged.entries;
   const sortBy = (key) => setSort((s) => ({ key, dir: s.key === key && s.dir === 'asc' ? 'desc' : 'asc' }));
   const sortTh = (key, label) => (
-    <th key={key} className="font-medium px-4 py-2.5 whitespace-nowrap border-b border-line" aria-sort={sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+    <th key={key} className={cx('font-medium py-2.5 whitespace-nowrap border-b border-line', key === 'hostname' ? 'px-4' : 'px-3')} aria-sort={sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
       <button type="button" onClick={() => sortBy(key)} className="inline-flex items-center gap-1 hover:text-ink">
         {label}{sort.key === key && <Icon name={sort.dir === 'asc' ? 'chevdown' : 'chevright'} size={11} className={sort.dir === 'asc' ? '' : '-rotate-90'} />}
       </button>
@@ -326,22 +326,22 @@ function ComplianceTab({ navigate } = {}) {
                     if (entry.kind !== 'agent') return <window.FleetTree.GroupRow key={entry.key} node={entry} colSpan={11} onToggle={tree.toggle} />;
                     const r = entry.row;
                     return <tr key={entry.key} data-agent-id={r.agent_id} className="border-b border-line/60 hover:bg-white/[0.02]">
-                      <td className={cx('py-2 text-ink font-medium', tree.mode === 'tree' ? (entry.depth === 3 ? 'ps-16 pe-4' : 'ps-12 pe-4') : 'px-4')}>
+                      <td className={cx('py-2 text-ink font-medium whitespace-nowrap', tree.mode === 'tree' ? (entry.depth === 3 ? 'ps-16 pe-4' : 'ps-12 pe-4') : 'px-4')}>
                         {canOpenDevice
                           ? <button type="button" data-open-device={r.agent_id} title={t('site.openDevice')} onClick={() => setOpenDevice(r.agent_id)}
                               className="text-left hover:text-brandhi hover:underline focus-visible:underline underline-offset-2">{r.hostname}</button>
                           : r.hostname}
                       </td>
-                      <td className="px-4 py-2 truncate max-w-[220px]" title={r.description || undefined}>{r.description?.trim() ? <span className="text-ink">{r.description}</span> : <span className="text-faint">—</span>}</td>
-                      <td className="px-4 py-2"><span className="inline-flex items-center gap-1.5"><OsIcon os={r.os} />{r.os}</span></td>
-                      <td className="px-4 py-2"><ComplianceBadge s={r.status} /></td>
-                      <td className="px-4 py-2 tabular">{r.missing_total}</td>
-                      <td className={cx('px-4 py-2 tabular', r.missing_security > 0 && 'text-bad font-semibold')}>{r.missing_security}</td>
-                      <td className={cx('px-4 py-2 tabular', r.approved > 0 && 'text-ok font-semibold')}>{r.approved || '—'}</td>
-                      <td className={cx('px-4 py-2 tabular', r.failed > 0 && 'text-bad')}>{r.failed}</td>
-                      <td className="px-4 py-2"><window.RebootStatusBadge device={r} /></td>
-                      <td className="px-4 py-2 text-faint whitespace-nowrap"><PatchScanSummary state={r.scan_state} lastScan={r.last_scan} compact expanded={rowOpen(r.agent_id)} onToggle={() => toggleRow(r.agent_id)} /></td>
-                      <td className="px-4 py-2 text-right whitespace-nowrap">{can('patches.manage') && (
+                      <td className="px-3 py-2 truncate max-w-[220px]" title={r.description || undefined}>{r.description?.trim() ? <span className="text-ink">{r.description}</span> : <span className="text-faint">—</span>}</td>
+                      <td className="px-3 py-2"><span className="inline-flex items-center gap-1.5"><OsIcon os={r.os} />{r.os}</span></td>
+                      <td className="px-3 py-2"><ComplianceBadge s={r.status} /></td>
+                      <td className="px-3 py-2 tabular">{r.missing_total}</td>
+                      <td className={cx('px-3 py-2 tabular', r.missing_security > 0 && 'text-bad font-semibold')}>{r.missing_security}</td>
+                      <td className={cx('px-3 py-2 tabular', r.approved > 0 && 'text-ok font-semibold')}>{r.approved || '—'}</td>
+                      <td className={cx('px-3 py-2 tabular', r.failed > 0 && 'text-bad')}>{r.failed}</td>
+                      <td className="px-3 py-2"><window.RebootStatusBadge device={r} /></td>
+                      <td className="px-3 py-2 text-faint whitespace-nowrap"><PatchScanSummary state={r.scan_state} lastScan={r.last_scan} compact expanded={rowOpen(r.agent_id)} onToggle={() => toggleRow(r.agent_id)} /></td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">{can('patches.manage') && (
                         <span className="inline-flex gap-1.5 justify-end">
                           <Button size="sm" variant="ghost" icon="refresh" disabled={r.scan_state?.status === 'pending'} onClick={() => scan(r.agent_id)}>{t('dpatch.scan')}</Button>
                           <Button size="sm" variant="primary" icon="download" disabled={!r.approved} title={r.approved ? '' : t('patches.approveFirst')} onClick={() => install(r)}>{r.approved ? t('patches.installN', { n: r.approved }) : t('patches.install')}</Button>

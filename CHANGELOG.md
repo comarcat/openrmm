@@ -6,6 +6,16 @@ tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Patches > Compliance keeps each hostname on one line.** When the table was
+  short of room, the browser narrowed the hostname column and broke names at
+  their hyphens, one piece per line (`AT-` / `REC-` / `01`), even on wide
+  screens when devices sat under a client, site and department. Hostnames now
+  stay on one line, as in Devices, and the other columns use the Devices
+  list's spacing so the table fits from about 1680 px wide; on narrower
+  screens it scrolls sideways.
+
 ## [0.14.0] - 2026-12-12
 
 ### Added
