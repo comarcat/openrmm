@@ -259,8 +259,10 @@ function tasksScreen(tasks, { can = () => true } = {}) {
     fmtDuration: (s) => `${s}s`,
     scheduleZone: (z) => z || 'UTC',
     fmtInterval: (s) => `${s}s`,
+    useListPaging: () => ({ page: 0, pageSize: 100, setPage() {}, onPageSize() {} }),
+    pageList: (items) => ({ items, total: items.length, first: items.length ? 1 : 0, last: items.length, current: 0, pageCount: 1, pageSize: 100 }),
     api: {},
-    ...stubs(['Page', 'PageHeader', 'Button', 'EditProposalsPanel', 'Card', 'Icon', 'ProposalBadge', 'AppliesTo', 'Toggle', 'EmptyState', 'TaskEditor', 'ReviewModal', 'TaskReview', 'ConfirmDialog']),
+    ...stubs(['Page', 'PageHeader', 'Button', 'EditProposalsPanel', 'Card', 'Icon', 'Input', 'ListPager', 'ProposalBadge', 'AppliesTo', 'Toggle', 'EmptyState', 'TaskEditor', 'ReviewModal', 'TaskReview', 'ConfirmDialog']),
   });
   h.reset();
   return sandbox.TasksScreen();

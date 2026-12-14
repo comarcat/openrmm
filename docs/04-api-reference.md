@@ -160,7 +160,7 @@ acknowledges that confirmation.
 
 | Method | Path | Permission | Description |
 |--------|------|------------|-------------|
-| GET | `/api/jobs?agent_id=&limit=` | `jobs.view` | List jobs (newest first) |
+| GET | `/api/jobs?agent_id=&status=&q=&limit=&offset=&group_batches=&counts=` | `jobs.view` | List jobs (newest first, scope-filtered in SQL before paging) → `{jobs, total, limit, offset, next_offset?, counts?: {all, awaiting}}`. `limit` is `1`–`500` (default `100`), `offset` is `0`–`1000000`, `q` is up to 200 characters (escaped literal search across description, shell, status, device names/description, actor usernames, job/batch IDs). `group_batches=1` paginates by logical batch or standalone job, returns each selected batch intact, and caps multi-batch expansion at 2000 rows per page (`next_offset` advances by exact returned groups). `counts=0` omits the unfiltered `counts` summary. Invalid parameters return **400** |
 | POST | `/api/jobs` | `jobs.create` | Create/propose an approval-gated job: `{agent_id, shell, script, description, timeout_sec?, require_approval}`. `timeout_sec` is optional (5–86400, default 600). An optional `variables` list of script variable names gives the job their values for the device at dispatch, as a library run gets them; it takes `scripts.manage` and `scripts.variables` on an unrestricted principal (what binding them to a saved script takes), refuses CMD and unknown names, and, like any job, waits for approval unless `require_approval: false` comes from a caller who may skip it ([25](25-script-variables.md#api)) |
 | POST | `/api/jobs/bulk` | `jobs.create` | Mass deployment — one script to many devices, approval-gated |
 | GET | `/api/jobs/{id}` | `jobs.view` | One job (with result) |
@@ -496,7 +496,7 @@ Two profiles; details in [20-email-notifications](20-email-notifications.md).
 
 | Method | Path | Permission | Description |
 |--------|------|------------|-------------|
-| GET | `/api/scripts` | `scripts.view` | List scripts |
+| GET | `/api/scripts?category=&q=&limit=&offset=` | `scripts.view` | List scripts → `{scripts, total, limit?, offset?}`. Optional `category` and `q` (up to 200 characters), plus optional `limit` (`1`–`500`) and `offset` (`0`–`1000000`); omitting `limit`/`offset` returns all matching scripts. Invalid parameters return **400** |
 | GET | `/api/scripts/{id}` | `scripts.view` | One script |
 | POST | `/api/scripts` | `scripts.manage` | Create (`name,shell,body,category,params,...`). `params`: up to 8 `{name, description, kind, values[] \| pattern}`; they reach the script as `OPENRMM_PARAM_<NAME>` environment variables, and cmd scripts take none |
 | PUT | `/api/scripts/{id}` | `scripts.manage` | Update. Any change to the content withdraws an AI release (audited `script.ai_release.revoked`, reason `edited`) |
@@ -513,7 +513,7 @@ Two profiles; details in [20-email-notifications](20-email-notifications.md).
 
 | Method | Path | Permission | Description |
 |--------|------|------------|-------------|
-| GET | `/api/checks?agent_id=&policy_id=` | `checks.view` | List checks attached directly to a device, attached to a policy, or all. Each check has `attachments` (`[{policy_id or agent_id, name, added_by, added_at}]`, only those the caller may see); `agent_id` / `policy_id` are set when there is exactly one |
+| GET | `/api/checks?agent_id=&policy_id=&q=&limit=&offset=` | `checks.view` | List checks attached directly to a device, attached to a policy, or all → `{checks, total, limit?, offset?}`. Each check has `attachments` (`[{policy_id or agent_id, name, added_by, added_at}]`, only those the caller may see); `agent_id` / `policy_id` are set when there is exactly one. Optional `q` (up to 200 characters, applied after attachment redaction), `limit` (`1`–`500`) and `offset` (`0`–`1000000`); invalid parameters return **400** |
 | POST | `/api/checks` | `checks.manage` | Create (`type,name,config,warn_threshold,err_threshold,interval_sec`, and where it applies: `attachments: [{policy_id} or {agent_id}, …]`, or the one-target shorthand `agent_id` or `policy_id`; an empty list makes it Not in use and takes an unrestricted principal). Flap policy is optional: `failure_count` (1–100, default 2), `recovery_count` (1–100, default 2), `hysteresis` (0–100, default 2), `cooldown_sec` (0–604800, default 300), `timeout_sec` (5–86400, default 180), `timeout_policy` (`count` or `ignore`, default `count`). `type` also takes the Linux and macOS service checks (`linuxservice`, `macservice`; agent 0.10.0) and the server alert rules (`connectivity`, `job_failure`, `patch_failure`, `reboot_pending`, `agent_outdated`), which run on the server and take the `config` described in [24-alert-rules](24-alert-rules.md) |
 | PUT | `/api/checks/{id}` | `checks.manage` | Update. Takes every attachment: each device in the caller's scope, and an unrestricted principal when one is a policy. A body naming other targets is a **400**: attachments change through the endpoints below |
 | GET | `/api/checks/{id}/attachments` | `checks.view` | `{attachments, devices}`: where it applies and how many devices (in the caller's scope) it reaches |
@@ -531,7 +531,7 @@ Two profiles; details in [20-email-notifications](20-email-notifications.md).
 
 | Method | Path | Permission | Description |
 |--------|------|------------|-------------|
-| GET | `/api/tasks?agent_id=&policy_id=` | `tasks.view` | List tasks, with `attachments` as for checks |
+| GET | `/api/tasks?agent_id=&policy_id=&q=&limit=&offset=` | `tasks.view` | List tasks → `{tasks, total, limit?, offset?}`, with `attachments`, redacted `q` search and optional `limit`/`offset` paging as for checks |
 | GET | `/api/tasks/{id}/targets` | `tasks.view` | Count of agents a run would hit (in caller scope) |
 | POST | `/api/tasks` | `tasks.manage` | Create (`name, script_id` or `shell+script`, `schedule_kind` + `interval_sec` / `run_at_minute` / `days_of_week`+`run_at_minutes`, `timezone`, optional `timeout_sec` 5–86400 default 600, and `attachments` or the `agent_id` / `policy_id` shorthand, as for checks). `timezone` is the IANA zone the times of day are in (default `UTC`); anything else, `Local` included, is a **400**. `schedule_kind` `on_check_failure` takes `trigger_check_ids` (1–50 checks that run on the device; each needs `checks.view` and the right to change it), optional `trigger_on_warning`, `trigger_cooldown_sec` (60–86400, default 900) and `trigger_max_runs` (1–100, default 3), and no targets |
 | PUT | `/api/tasks/{id}` | `tasks.manage` | Update. Without `timezone`, the task keeps its zone; without `timeout_sec`, the task keeps its timeout; a task that stays `on_check_failure` keeps each `trigger_*` field left out. Turning a task with targets into `on_check_failure` is a **409** unless `clear_targets: true` is sent (which detaches its targets atomically) |
@@ -549,7 +549,7 @@ Two profiles; details in [20-email-notifications](20-email-notifications.md).
 
 | Method | Path | Permission | Description |
 |--------|------|------------|-------------|
-| GET | `/api/policies` | `policies.view` | List policies |
+| GET | `/api/policies?q=&limit=&offset=` | `policies.view` | List policies → `{policies, total, limit?, offset?}`. Optional `q` (up to 200 characters), `limit` (`1`–`500`) and `offset` (`0`–`1000000`); invalid parameters return **400** |
 | POST | `/api/policies` | `policies.manage` | `{name,description}` |
 | PUT | `/api/policies/{id}` | `policies.manage` | Rename a policy / rewrite its description (`{name,description}`). Relabels only — checks, tasks and assignments are untouched. Audited as `policy.update` |
 | DELETE | `/api/policies/{id}` | `policies.manage` | Delete |
@@ -601,7 +601,7 @@ must be visible to the caller.
 | POST | `/api/devices/{id}/reboot` | `patches.manage` | `{force?:false}`; default rejects an active native relay session |
 | GET | `/api/patches` | `patches.view` | Scope-filtered fleet catalog. Each patch carries per-state device counts and an `approval` of `pending`, `approved`, `declined` or `partial`; `?approval=pending\|approved\|declined` lists the patches with at least one device in that state |
 | POST | `/api/patches/{id}/approve` | `patches.manage` | `{scope_type,scope_id,decision}`; decision is `approve` or `decline`. Returns `devices`, how many changed state now. Approving again retries failed installs |
-| GET/POST | `/api/patch-policies` | `patches.policies.manage` | List/create global patch policy definitions. `timezone` is the IANA zone the window's days and minutes are in (default `UTC`) |
+| GET/POST | `/api/patch-policies` | `patches.policies.manage` | List (`?q=&limit=&offset=` → `{policies, total, limit?, offset?}`, bounds as for `/api/policies`) or create global patch policy definitions. `timezone` is the IANA zone the window's days and minutes are in (default `UTC`) |
 | PUT/DELETE | `/api/patch-policies/{id}` | `patches.policies.manage` | Update/delete a global definition. Without `timezone`, the policy keeps its zone. **409** when an edit tries to switch on an AI proposal (use activate). Unknown classifications or reboot modes, weekdays outside 0–6 and minutes outside 0–1439 are refused (400); `proposed_by`/`approved_by` in a request are ignored |
 | GET | `/api/patch-policies/{id}/review` | `patches.policies.manage` | The policy's settings and scopes, sealed with a `fingerprint`. A restricted principal sees only the scopes that intersect its own, without a fingerprint |
 | POST | `/api/patch-policies/{id}/activate` | `patches.policies.manage` | `{fingerprint}`. Switches the patch policy on, approving it when it is an AI proposal; **409** for a stale review. Unrestricted principals only. Audited as `patch.policy.activate` |

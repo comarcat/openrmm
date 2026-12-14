@@ -464,21 +464,54 @@ function CatalogTab() {
   );
 }
 
+const PATCH_POLICIES_PAGE_SIZE_KEY = 'rmm-patch-policies-page-size';
 function PoliciesTab() {
   const { can } = useAuth();
   const toast = useToast();
   const q = useQuery(['patch-pol'], () => api.listPatchPolicies(), { invalidateOn: ['patch-pol'] });
+  const [search, setSearch] = useState('');
+  const [pageSize, setPageSize] = useState(() => readPageSize(PATCH_POLICIES_PAGE_SIZE_KEY));
+  const [page, setPage] = useState(0);
   const [editing, setEditing] = useState(null);
   const [activating, setActivating] = useState(null);
   const pols = q.data?.policies || [];
+  const needle = search.trim().toLowerCase();
+  const filtered = !needle ? pols : pols.filter((p) => [
+    p.name, p.reboot, p.timezone, p.proposed_by,
+    ...asList(p.auto_approve), ...asList(p.exclusions),
+  ].some((v) => String(v || '').toLowerCase().includes(needle)));
+  const changeSearch = (value) => { setSearch(value); setPage(0); };
+  const changePageSize = (n) => { setPageSize(savePageSize(PATCH_POLICIES_PAGE_SIZE_KEY, n)); setPage(0); };
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const current = Math.min(page, pageCount - 1);
+  const pageRows = filtered.slice(current * pageSize, (current + 1) * pageSize);
+  const firstShown = filtered.length ? current * pageSize + 1 : 0;
+  const lastShown = Math.min(filtered.length, (current + 1) * pageSize);
   const del = async (p) => { try { await api.deletePatchPolicy(p.id); window.dataBus.emit('patch-pol'); toast.info(t('patchpol.deleted')); } catch (e) { toast.error(t('common.failed'), e.message); } };
   return (
     <div className="space-y-3">
       <window.EditProposalsPanel kind="patch_policy" />
-      {can('patches.policies.manage') && <div className="flex justify-end"><Button variant="primary" icon="plus" onClick={() => setEditing({})}>{t('patchpol.new')}</Button></div>}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[200px] max-w-xs">
+          <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+          <Input value={search} onChange={(e) => changeSearch(e.target.value)} placeholder={t('patchpol.search')} className="pl-9 h-8" />
+        </div>
+        {search && <Button size="sm" variant="ghost" onClick={() => changeSearch('')}>{t('action.clear')}</Button>}
+        <div className="flex-1" />
+        {can('patches.policies.manage') && <Button variant="primary" icon="plus" onClick={() => setEditing({})}>{t('patchpol.new')}</Button>}
+      </div>
+      {q.error && pols.length > 0 && (
+        <div role="alert" className="rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{q.error.message && <div className="text-[12px] opacity-90">{q.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={q.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
       {q.loading ? <Card className="p-4"><Skeleton className="h-16 w-full" /></Card>
+        : q.error && !pols.length ? <Card><EmptyState icon="alert" title={t('dmon.loadFailed')} msg={q.error.message} action={<Button variant="secondary" icon="refresh" onClick={q.refetch}>{t('action.retry')}</Button>} /></Card>
         : !pols.length ? <Card><EmptyState icon="policy" title={t('patchpol.empty')} msg={t('patchpol.emptyMsg')} /></Card>
-          : pols.map((p) => (
+          : !filtered.length ? <Card><EmptyState icon="search" title={t('ui.noMatches')} msg={t('patchpol.noMatch')} /></Card>
+          : (<>
+            {pageRows.map((p) => (
             <Card key={p.id} className="p-4">
               <div className="flex items-start gap-3">
                 <div className="flex-1 min-w-0">
@@ -504,7 +537,11 @@ function PoliciesTab() {
                 )}
               </div>
             </Card>
-          ))}
+            ))}
+            <Card className="overflow-hidden">
+              <PatchPager name="patch-policies" pageSize={pageSize} onPageSize={changePageSize} info={{ total: filtered.length, first: firstShown, last: lastShown, current, pageCount }} onPage={setPage} />
+            </Card>
+          </>)}
       {editing && <PolicyModal policy={editing} onClose={() => setEditing(null)} />}
       {activating && <PatchPolicyActivation policy={activating} onClose={() => setActivating(null)} />}
     </div>

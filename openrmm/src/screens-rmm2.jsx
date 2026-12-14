@@ -11,9 +11,13 @@ function ScriptsScreen() {
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('');
   const categories = categoriesQ.data?.categories || [];
-  const scripts = (scriptsQ.data?.scripts || [])
+  const allScripts = scriptsQ.data?.scripts || [];
+  const needle = q.trim().toLowerCase();
+  const scripts = allScripts
     .filter((s) => !cat || s.category === cat)
-    .filter((s) => !q || s.name.toLowerCase().includes(q.toLowerCase()) || s.category.toLowerCase().includes(q.toLowerCase()));
+    .filter((s) => !needle || [s.name, s.category, s.description, s.shell].some((v) => String(v || '').toLowerCase().includes(needle)));
+  const paging = useListPaging('rmm-scripts-page-size', cat + '\n' + needle);
+  const paged = pageList(scripts, paging.page, paging.pageSize);
 
   return (
     <Page wide>
@@ -27,15 +31,22 @@ function ScriptsScreen() {
         {['library', ...(can('scripts.variables') ? ['variables'] : [])].map((key) => <Button key={key} role="tab" id={'scripts-tab-' + key} aria-controls={'scripts-panel-' + key} aria-selected={tab === key} onClick={() => setTab(key)} variant={tab === key ? 'secondary' : 'ghost'}>{t('vars.' + key)}</Button>)}
       </div>
       {tab === 'variables' && can('scripts.variables') ? <div role="tabpanel" id="scripts-panel-variables" aria-labelledby="scripts-tab-variables"><ScriptVariablesPanel /></div> : <div role="tabpanel" id="scripts-panel-library" aria-labelledby="scripts-tab-library">
-      <Card className="mb-4"><div className="flex items-center gap-2 p-2.5">
-        <div className="relative flex-1"><Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('scripts.search')} className={cx(inputCls, 'pl-9')} /></div>
+      <Card className="mb-4"><div className="flex flex-wrap items-center gap-2 p-2.5">
+        <div className="relative flex-1 min-w-[200px]"><Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" /><Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('scripts.search')} className="pl-9" /></div>
         <Select value={cat} onChange={(e) => setCat(e.target.value)} className="w-auto min-w-[170px]">
           <option value="">{t('scripts.everyCategory')}</option>
           {categories.map((c) => <option key={c.name} value={c.name}>{c.name} ({c.count})</option>)}
         </Select>
+        {(q || cat) && <Button variant="ghost" onClick={() => { setQ(''); setCat(''); }}>{t('action.clear')}</Button>}
       </div></Card>
+      {scriptsQ.error && allScripts.length > 0 && (
+        <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{scriptsQ.error.message && <div className="text-[12px] opacity-90">{scriptsQ.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={scriptsQ.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {scripts.map((s) => (
+        {paged.items.map((s) => (
           <button key={s.id} onClick={() => setEditing(s)} className="text-left rounded-2xl border border-line bg-card hover:border-line2 hover:bg-elevated/40 transition p-4 group">
             <div className="flex items-start justify-between gap-2 mb-2">
               <div className="h-9 w-9 rounded-xl bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="script" size={17} /></div>
@@ -51,7 +62,10 @@ function ScriptsScreen() {
           </button>
         ))}
       </div>
-      {!scriptsQ.loading && scripts.length === 0 && <Card><EmptyState icon="script" title={t('scripts.none')} msg={t('scripts.noneMsg')} /></Card>}
+      {!scriptsQ.loading && scriptsQ.error && allScripts.length === 0 && <Card><EmptyState icon="alert" title={t('dmon.loadFailed')} msg={scriptsQ.error.message} action={<Button variant="secondary" icon="refresh" onClick={scriptsQ.refetch}>{t('action.retry')}</Button>} /></Card>}
+      {!scriptsQ.loading && !scriptsQ.error && allScripts.length === 0 && <Card><EmptyState icon="script" title={t('scripts.none')} msg={t('scripts.noneMsg')} /></Card>}
+      {!scriptsQ.loading && allScripts.length > 0 && scripts.length === 0 && <Card><EmptyState icon="search" title={t('ui.noMatches')} msg={t('scripts.noMatch')} /></Card>}
+      {!scriptsQ.loading && scripts.length > 0 && <ListPager name="scripts" standalone pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       </div>}
       {editing && <ScriptEditor script={editing === 'new' ? null : editing} onClose={() => setEditing(null)} categories={categories} />}
       {managing && <CategoryManager categories={categories} onClose={() => setManaging(false)} />}
@@ -544,6 +558,7 @@ function PoliciesScreen() {
   const { can } = useAuth();
   const toast = useToast();
   const policiesQ = useQuery(['policies'], () => api.listPolicies(), { invalidateOn: ['policies'] });
+  const [search, setSearch] = useState('');
   const [detail, setDetail] = useState(null);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
@@ -551,6 +566,10 @@ function PoliciesScreen() {
   // policy read "No description" for good — there was no way to set it later.
   const [newDesc, setNewDesc] = useState('');
   const policies = policiesQ.data?.policies || [];
+  const needle = search.trim().toLowerCase();
+  const filtered = !needle ? policies : policies.filter((p) => [p.name, p.description, p.proposed_by, !p.enabled ? t('pol.inactive') : ''].some((v) => String(v || '').toLowerCase().includes(needle)));
+  const paging = useListPaging('rmm-policies-page-size', needle);
+  const paged = pageList(filtered, paging.page, paging.pageSize);
 
   const resetCreate = () => { setCreating(false); setNewName(''); setNewDesc(''); };
   const create = async () => {
@@ -569,9 +588,30 @@ function PoliciesScreen() {
       <PageHeader title={t('title.policies')} subtitle={t('pol.subtitle')}
         actions={can('policies.manage') && <Button variant="primary" icon="plus" onClick={() => setCreating(true)}>{t('pol.new')}</Button>} />
       <window.EditProposalsPanel kind="policy" />
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {policies.map((p) => <PolicyCard key={p.id} policy={p} onClick={() => setDetail(p)} />)}
-      </div>
+      <Card className="mb-4">
+        <div className="flex flex-wrap items-center gap-2 p-2.5">
+          <div className="relative flex-1 min-w-[200px]">
+            <Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('pol.search')} className="pl-9" />
+          </div>
+          {search && <Button variant="ghost" onClick={() => setSearch('')}>{t('action.clear')}</Button>}
+        </div>
+      </Card>
+      {policiesQ.error && policies.length > 0 && (
+        <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{policiesQ.error.message && <div className="text-[12px] opacity-90">{policiesQ.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={policiesQ.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
+      {!policiesQ.loading && policiesQ.error && policies.length === 0 && <Card><EmptyState icon="alert" title={t('dmon.loadFailed')} msg={policiesQ.error.message} action={<Button variant="secondary" icon="refresh" onClick={policiesQ.refetch}>{t('action.retry')}</Button>} /></Card>}
+      {!policiesQ.loading && !policiesQ.error && policies.length === 0 && <Card><EmptyState icon="policy" title={t('pol.none')} msg={t('pol.noneMsg')} /></Card>}
+      {!policiesQ.loading && policies.length > 0 && filtered.length === 0 && <Card><EmptyState icon="search" title={t('ui.noMatches')} msg={t('pol.noMatch')} /></Card>}
+      {filtered.length > 0 && (
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {paged.items.map((p) => <PolicyCard key={p.id} policy={p} onClick={() => setDetail(p)} />)}
+        </div>
+      )}
+      {!policiesQ.loading && filtered.length > 0 && <ListPager name="policies" standalone pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       {detail && <PolicyDetail policy={detail} onClose={() => setDetail(null)} onSaved={onPolicySaved} />}
       <Modal open={creating} onClose={resetCreate} width="max-w-md">
         <div className="p-5">

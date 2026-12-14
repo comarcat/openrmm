@@ -10,53 +10,165 @@ function useDeviceMap() {
   return map;
 }
 
+const JOBS_PAGE_SIZE_KEY = 'rmm-jobs-page-size';
+const JOBS_MAX_OFFSET = 1000000;
+const JOBS_SEARCH_DEBOUNCE_MS = 250;
+
 function JobsScreen({ route }) {
   // Deep-linking to a specific job (e.g. from a device's Jobs tab) must land on
   // "All jobs" — an already-executed job isn't in the awaiting-approval list, so
   // defaulting to that tab would hide it and drop the user on the approval queue.
   const [tab, setTab] = useState(route?.params?.focus ? 'all' : 'awaiting');
-  const jobsQ = useQuery(['jobs-all'], () => api.listJobs(), { invalidateOn: ['jobs'], poll: 2500 });
+  const [search, setSearch] = useState('');
+  const [needle, setNeedle] = useState('');
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!trimmed) { setNeedle(''); return undefined; }
+    const timer = setTimeout(() => setNeedle(trimmed), JOBS_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
+  const [pageSize, setPageSize] = useState(() => readListPageSize(JOBS_PAGE_SIZE_KEY));
+  const navKey = tab + '\n' + needle + '\n' + pageSize;
+  const [nav, setNav] = useState({ key: navKey, offsets: [0] });
+  if (nav.key !== navKey) setNav({ key: navKey, offsets: [0] });
+  const offsets = nav.key === navKey ? nav.offsets : [0];
+  const page = offsets.length - 1;
+  const offset = offsets[page];
+  const onPageSize = (n) => setPageSize(saveListPageSize(JOBS_PAGE_SIZE_KEY, n));
   const devMap = useDeviceMap();
-  const [focus, setFocus] = useState(route?.params?.focus || null);
+  const [focus] = useState(route?.params?.focus || null);
+
+  const query = {
+    limit: pageSize,
+    offset,
+    group_batches: '1',
+    ...(tab === 'awaiting' ? { status: 'awaiting_approval' } : {}),
+    ...(needle ? { q: needle } : {}),
+  };
+  // Poll live only on the first page with no active search so incoming status
+  // updates stream in without repeating expensive free-text searches or shifting
+  // rows while paging through history. Any approve/reject/cancel mutation still
+  // invalidates 'jobs'.
+  const live = page === 0 && !needle;
+  const jobsQ = useQuery(['jobs-all', JSON.stringify(query)], () => api.listJobs(query), { invalidateOn: ['jobs'], poll: live ? 2500 : 0 });
 
   const jobs = jobsQ.data?.jobs || [];
-  const awaiting = jobs.filter((j) => j.status === 'awaiting_approval');
-  const list = tab === 'awaiting' ? awaiting : jobs;
   // Group jobs that share a batch_id (a bulk deployment) into one card.
   const byBatch = {};
-  list.forEach((j) => { if (j.batch_id) (byBatch[j.batch_id] = byBatch[j.batch_id] || []).push(j); });
+  jobs.forEach((j) => { if (j.batch_id) (byBatch[j.batch_id] = byBatch[j.batch_id] || []).push(j); });
   const seenBatch = new Set();
+  const entries = [];
+  jobs.forEach((j) => {
+    if (j.batch_id) {
+      if (seenBatch.has(j.batch_id)) return;
+      seenBatch.add(j.batch_id);
+      entries.push({ kind: 'batch', key: 'b-' + j.batch_id, jobs: byBatch[j.batch_id] });
+    } else {
+      entries.push({ kind: 'job', key: j.id, job: j });
+    }
+  });
+
+  const awaitingCount = jobsQ.data?.counts?.awaiting ?? jobs.filter((j) => j.status === 'awaiting_approval').length;
+  const allCount = jobsQ.data?.counts?.all ?? jobs.length;
+  const total = jobsQ.data?.total ?? entries.length;
+  const rawNext = jobsQ.data?.next_offset !== undefined
+    ? jobsQ.data.next_offset
+    : (offset + entries.length < total ? offset + Math.max(entries.length, pageSize) : null);
+  const nextOffset = rawNext != null && rawNext > offset && rawNext < total && rawNext <= JOBS_MAX_OFFSET ? rawNext : null;
+  const estPages = Math.max(1, Math.ceil(total / pageSize));
+  const pageCount = nextOffset != null ? Math.max(estPages, page + 2) : page + 1;
+  const info = {
+    total,
+    first: total > 0 && entries.length > 0 ? offset + 1 : 0,
+    last: total > 0 && entries.length > 0 ? Math.min(total, offset + entries.length) : 0,
+    current: page,
+    pageCount,
+    pageSize,
+  };
+  const onPage = (nextPage) => {
+    if (nextPage > page) {
+      if (nextOffset != null) setNav({ key: navKey, offsets: [...offsets, nextOffset] });
+    } else if (nextPage < page && page > 0) {
+      setNav({ key: navKey, offsets: offsets.slice(0, Math.max(1, nextPage + 1)) });
+    }
+  };
+  // If approvals or rejections shrink the list (including draining to 0) while
+  // viewing a later page, step back to the last page that still exists so the
+  // operator is never stranded on a silent, unpolled empty page.
+  useEffect(() => {
+    if (!jobsQ.loading && !jobsQ.error && jobsQ.data && page > 0 && (total === 0 || offset >= total)) {
+      const kept = offsets.filter((o, idx) => idx === 0 || o < total);
+      setNav({ key: navKey, offsets: kept });
+    }
+  }, [jobsQ.loading, jobsQ.error, jobsQ.data, total, page, offset, navKey]);
+
+  // A deep-linked job may live on a later page; fetch it directly so opening a
+  // link from a device or alert still surfaces it.
+  const focusInPage = !!focus && jobs.some((j) => j.id === focus);
+  const focusQ = useQuery(
+    ['job-focus', focus || '', focusInPage ? 'in' : 'out', tab, needle],
+    () => (focus && !focusInPage && tab === 'all' && !needle ? api.getJob(focus) : Promise.resolve(null)),
+    { invalidateOn: ['jobs'] },
+  );
+  const focusedJob = !jobsQ.error && !focusInPage && tab === 'all' && !needle && focusQ.data?.id ? focusQ.data : null;
 
   return (
     <Page wide>
       <PageHeader title={t('title.jobs')} subtitle={t('jobs.subtitle')} />
 
       <div className="flex items-center justify-between mb-4">
-        <Tabs value={tab} onChange={setTab} tabs={[{ value: 'awaiting', label: t('jobs.tab.awaiting'), count: awaiting.length }, { value: 'all', label: t('jobs.tab.all'), count: jobs.length }]} />
-        <div className="flex items-center gap-1.5 text-[11.5px] text-faint"><Spinner size={11} className="text-faint" />{t('jobs.live')}</div>
+        <Tabs value={tab} onChange={setTab} tabs={[
+          { value: 'awaiting', label: t('jobs.tab.awaiting'), count: jobsQ.error ? undefined : awaitingCount },
+          { value: 'all', label: t('jobs.tab.all'), count: jobsQ.error ? undefined : allCount },
+        ]} />
+        {live && !jobsQ.error && <div className="flex items-center gap-1.5 text-[11.5px] text-faint"><Spinner size={11} className="text-faint" />{t('jobs.live')}</div>}
       </div>
 
-      {tab === 'awaiting' && awaiting.length > 0 && (
+      <Card className="mb-4">
+        <div className="flex flex-wrap items-center gap-2 p-2.5">
+          <div className="relative flex-1 min-w-[200px]">
+            <Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} maxLength={200} placeholder={t('jobs.search')} className="pl-9" />
+          </div>
+          {search && <Button variant="ghost" onClick={() => setSearch('')}>{t('action.clear')}</Button>}
+        </div>
+      </Card>
+
+      {!jobsQ.error && tab === 'awaiting' && awaitingCount > 0 && (
         <div className="flex items-start gap-2.5 rounded-xl border border-warn/25 bg-warnsoft px-4 py-3 mb-4">
           <Icon name="shield" size={17} className="text-warn mt-0.5 shrink-0" />
-          <div className="text-[12.5px] text-ink leading-relaxed">{tn('jobs.waiting', awaiting.length)}</div>
+          <div className="text-[12.5px] text-ink leading-relaxed">{tn('jobs.waiting', awaitingCount)}</div>
         </div>
       )}
 
       <div className="space-y-3">
         {jobsQ.loading && Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-32 w-full rounded-2xl" />)}
-        {!jobsQ.loading && list.length === 0 && (
-          <Card><EmptyState icon={tab === 'awaiting' ? 'approve' : 'flash'} title={tab === 'awaiting' ? t('jobs.queueClear') : t('djobs.empty')} msg={tab === 'awaiting' ? t('jobs.queueClearMsg') : t('jobs.emptyMsg')} /></Card>
+        {!jobsQ.loading && jobsQ.error && (
+          <Card>
+            <EmptyState icon="alert" title={t('dmon.loadFailed')} msg={jobsQ.error.message}
+              action={<Button variant="secondary" icon="refresh" onClick={jobsQ.refetch}>{t('action.retry')}</Button>} />
+          </Card>
         )}
-        {!jobsQ.loading && list.map((j) => {
-          if (j.batch_id) {
-            if (seenBatch.has(j.batch_id)) return null;
-            seenBatch.add(j.batch_id);
-            return <BatchCard key={'b-' + j.batch_id} jobs={byBatch[j.batch_id]} devMap={devMap} defaultOpen={tab === 'awaiting'} />;
-          }
-          return <JobCard key={j.id} job={j} device={devMap[j.agent_id]} defaultOpen={tab === 'awaiting' || focus === j.id} focused={focus === j.id} />;
-        })}
+        {!jobsQ.loading && !jobsQ.error && focusedJob && (
+          <JobCard key={'focus-' + focusedJob.id} job={focusedJob} device={devMap[focusedJob.agent_id]} defaultOpen focused />
+        )}
+        {!jobsQ.loading && !jobsQ.error && entries.length === 0 && !focusedJob && (
+          <Card>
+            {needle
+              ? <EmptyState icon="search" title={t('ui.noMatches')} msg={t('jobs.noMatch')} />
+              : <EmptyState icon={tab === 'awaiting' ? 'approve' : 'flash'} title={tab === 'awaiting' ? t('jobs.queueClear') : t('djobs.empty')} msg={tab === 'awaiting' ? t('jobs.queueClearMsg') : t('jobs.emptyMsg')} />}
+          </Card>
+        )}
+        {!jobsQ.loading && !jobsQ.error && entries.map((entry) => (
+          entry.kind === 'batch'
+            ? <BatchCard key={entry.key} jobs={entry.jobs} devMap={devMap} defaultOpen={tab === 'awaiting'} />
+            : <JobCard key={entry.key} job={entry.job} device={devMap[entry.job.agent_id]} defaultOpen={tab === 'awaiting' || focus === entry.job.id} focused={focus === entry.job.id} />
+        ))}
       </div>
+
+      {!jobsQ.loading && !jobsQ.error && total > 0 && (
+        <ListPager name="jobs" standalone pageSize={pageSize} onPageSize={onPageSize} info={info} onPage={onPage} />
+      )}
     </Page>
   );
 }

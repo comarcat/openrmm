@@ -13,7 +13,7 @@ const patches = await readFile(new URL('../src/screens-patches.jsx', import.meta
 const slice = (src, from, to) => src.slice(src.indexOf(from), src.indexOf(to));
 const COMPONENTS = ['Card', 'Modal', 'Drawer', 'Field', 'Input', 'Button', 'Select', 'Toggle', 'ConfirmDialog', 'Icon', 'CodeBlock', 'Skeleton',
   'EmptyState', 'Page', 'PageHeader', 'OsIcon', 'TaskEditor', 'ReviewModal', 'ReviewSection', 'ReviewRow', 'TaskReview', 'CheckReview', 'ProposalBadge',
-  'TargetChips', 'TargetSelects', 'AppliesTo', 'EditProposalsPanel'];
+  'TargetChips', 'TargetSelects', 'AppliesTo', 'EditProposalsPanel', 'ListPager'];
 
 function harness(code, component, props, responses, data = {}) {
   const states = []; const calls = []; const toasts = []; let cursor = 0; let effectCursor = 0; let tree;
@@ -29,6 +29,8 @@ function harness(code, component, props, responses, data = {}) {
     cx: (...v) => v.filter(Boolean).join(' '), timeAgo: (v) => v, taskSchedule: (task) => 'every ' + task.interval_sec,
     asList: (v) => (Array.isArray(v) ? v : []), weekdayShort: (d) => 'd' + d, minuteToHHMM: (m) => String(m),
     awaitingReview: (row) => !!row?.proposed_by && !row?.approved_by,
+    useListPaging: () => ({ page: 0, pageSize: 100, setPage() {}, onPageSize() {} }),
+    pageList: (items) => ({ items, total: items.length, first: items.length ? 1 : 0, last: items.length, current: 0, pageCount: 1, pageSize: 100 }),
     window: { dataBus: { emit() {} } },
     api: new Proxy({}, { get: (_, name) => async (...args) => { calls.push([name, ...args]); const r = responses[name]; return typeof r === 'function' ? r(...args) : r; } }),
     ...Object.fromEntries(COMPONENTS.map((n) => [n, n])),

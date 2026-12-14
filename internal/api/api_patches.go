@@ -247,6 +247,11 @@ func (s *Server) reportCompliance(w http.ResponseWriter, r *http.Request) {
 // ---- patch policies (admin) ----
 
 func (s *Server) listPatchPolicies(w http.ResponseWriter, r *http.Request) {
+	p, errMsg := parseListQuery(r, 0)
+	if errMsg != "" {
+		writeErr(w, http.StatusBadRequest, errMsg)
+		return
+	}
 	pols, err := s.store.ListPatchPolicies(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -266,7 +271,22 @@ func (s *Server) listPatchPolicies(w http.ResponseWriter, r *http.Request) {
 		}
 		pols = filtered
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"policies": pols})
+	if p.Q != "" {
+		matched := pols[:0]
+		for _, pol := range pols {
+			if anyContainsFold(p.Q, pol.Name, pol.Reboot, pol.Timezone, pol.ProposedBy, strings.Join(pol.AutoApprove, " "), strings.Join(pol.Exclusions, " ")) {
+				matched = append(matched, pol)
+			}
+		}
+		pols = matched
+	}
+	pols, total := slicePage(pols, p.Limit, p.Offset)
+	resp := map[string]any{"policies": pols, "total": total}
+	if p.HasPagination {
+		resp["limit"] = p.Limit
+		resp["offset"] = p.Offset
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) requirePatchPolicy(w http.ResponseWriter, r *http.Request, policyID string, manage bool) bool {

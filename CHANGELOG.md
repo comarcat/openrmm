@@ -6,6 +6,23 @@ tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Pagination and search across Jobs, Checks, Policies, Scripts, Scheduled
+  tasks, and Patches > Policies.** Each screen now renders one bounded page at
+  a time (50, 100 default, 250, or 500 items per page, remembered per screen in
+  `localStorage`, matching Reports and Patches) alongside a search field with a
+  clear action and explicit empty/no-match/error states.
+- **Server-side list search and paging query parameters.** `GET /api/jobs` now
+  supports `status`, `q`, `limit` (`1`–`500`), `offset` (`0`–`1000000`),
+  `group_batches`, and `counts=0`, returning `{jobs, total, limit, offset,
+  next_offset?, counts?}` with a 2000-row expansion budget for grouped bulk
+  batches so multi-batch pages stay bounded while every returned batch stays
+  intact. `GET /api/checks`, `GET /api/tasks`, `GET /api/policies`,
+  `GET /api/scripts` (also `category`), and `GET /api/patch-policies` accept
+  optional `q`, `limit`, and `offset` parameters while remaining backward
+  compatible when omitted.
+
 ### Fixed
 
 - **Patches > Compliance keeps every cell on one line.** When the table was
@@ -17,6 +34,20 @@ tag.
   full window width, as Devices does, and each row's Scan is an icon button
   (with a tooltip and a screen-reader name). So the table fits in a 1920 px
   window in English and Portuguese, and scrolls sideways in narrower ones.
+- **Scoped job visibility and approval-queue paging.** `GET /api/jobs` now
+  enforces device access scope in SQL before `LIMIT`/`OFFSET`, so restricted
+  users no longer lose older in-scope jobs behind newer activity on other
+  tenants, and older `awaiting_approval` jobs stay reachable past 100 entries.
+  `JobsScreen` debounces search input, pauses live polling while searching or
+  on later pages, returns to page 1 when the approval queue drains to zero so
+  live updates resume, and surfaces API load errors instead of showing an empty
+  queue.
+- **Redacted search filtering on shared checks and tasks.** Searching checks or
+  scheduled tasks via `?q=` runs strictly after attachment redaction so
+  restricted principals cannot infer out-of-scope policy or device attachments.
+- **Invalid search input validation.** List endpoints reject non-UTF-8 and
+  embedded NUL bytes in `q` and `category` with HTTP 400 instead of reaching
+  PostgreSQL.
 
 ## [0.14.0] - 2026-12-12
 

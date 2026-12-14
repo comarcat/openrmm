@@ -3,8 +3,10 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 
@@ -14,12 +16,45 @@ import (
 )
 
 func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
+	p, errMsg := parseListQuery(r, 0)
+	if errMsg != "" {
+		writeErr(w, http.StatusBadRequest, errMsg)
+		return
+	}
+	category := strings.TrimSpace(r.URL.Query().Get("category"))
+	if !utf8.ValidString(category) || strings.ContainsRune(category, 0) {
+		writeErr(w, http.StatusBadRequest, "category contains invalid characters")
+		return
+	}
+	if utf8.RuneCountInString(category) > store.MaxSearchQueryLen {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("category must be at most %d characters", store.MaxSearchQueryLen))
+		return
+	}
 	scripts, err := s.store.ListScripts(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"scripts": scripts})
+	if category != "" || p.Q != "" {
+		matched := scripts[:0]
+		for _, sc := range scripts {
+			if category != "" && sc.Category != category {
+				continue
+			}
+			if !anyContainsFold(p.Q, sc.Name, sc.Description, sc.Category, sc.Shell, sc.ProposedBy) {
+				continue
+			}
+			matched = append(matched, sc)
+		}
+		scripts = matched
+	}
+	scripts, total := slicePage(scripts, p.Limit, p.Offset)
+	resp := map[string]any{"scripts": scripts, "total": total}
+	if p.HasPagination {
+		resp["limit"] = p.Limit
+		resp["offset"] = p.Offset
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // listScriptCategories returns the categories in use with their script counts.

@@ -1660,29 +1660,80 @@ func (s *Server) endReplacedSession(ctx context.Context, v remote.Viewer, princi
 // ---------- jobs ----------
 
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
-	agentID := r.URL.Query().Get("agent_id")
+	query := r.URL.Query()
+	agentID := query.Get("agent_id")
 	if agentID != "" && !s.requireAgent(w, r, agentID) {
 		return
 	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	js, err := s.store.ListJobs(r.Context(), agentID, limit)
+	status := strings.TrimSpace(query.Get("status"))
+	if status != "" && !oneOf(status,
+		models.JobAwaitingApproval,
+		models.JobPending,
+		models.JobSent,
+		models.JobRunning,
+		models.JobCompleted,
+		models.JobFailed,
+		models.JobRejected,
+	) {
+		writeErr(w, http.StatusBadRequest, "invalid job status")
+		return
+	}
+	p, errMsg := parseListQuery(r, store.DefaultJobListLimit)
+	if errMsg != "" {
+		writeErr(w, http.StatusBadRequest, errMsg)
+		return
+	}
+	groupBatches := false
+	if raw := strings.TrimSpace(query.Get("group_batches")); raw != "" {
+		switch strings.ToLower(raw) {
+		case "1", "true":
+			groupBatches = true
+		case "0", "false":
+			groupBatches = false
+		default:
+			writeErr(w, http.StatusBadRequest, "group_batches must be true or false")
+			return
+		}
+	}
+	includeCounts := true
+	if raw := strings.TrimSpace(query.Get("counts")); raw != "" {
+		switch strings.ToLower(raw) {
+		case "1", "true":
+			includeCounts = true
+		case "0", "false":
+			includeCounts = false
+		default:
+			writeErr(w, http.StatusBadRequest, "counts must be true or false")
+			return
+		}
+	}
+	res, err := s.store.ListJobsPage(r.Context(), store.JobListOptions{
+		ScopeUserID:  s.scopeUserID(r),
+		AgentID:      agentID,
+		Status:       status,
+		Query:        p.Q,
+		Limit:        p.Limit,
+		Offset:       p.Offset,
+		GroupBatches: groupBatches,
+		SkipCounts:   !includeCounts,
+	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if set, scoped, err := s.scopedAgentSet(r); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	} else if scoped {
-		f := js[:0]
-		for _, j := range js {
-			if set[j.AgentID] {
-				f = append(f, j)
-			}
-		}
-		js = f
+	resp := map[string]any{
+		"jobs":   res.Jobs,
+		"total":  res.Total,
+		"limit":  res.Limit,
+		"offset": res.Offset,
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": js})
+	if res.Counts != nil {
+		resp["counts"] = res.Counts
+	}
+	if res.NextOffset != nil {
+		resp["next_offset"] = *res.NextOffset
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {

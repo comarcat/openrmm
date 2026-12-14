@@ -385,12 +385,15 @@ function AlertSuppressionsModal({ onClose, devMap }) {
 }
 
 /* ================================ CHECKS ================================== */
+const CHECKS_PAGE_SIZE_KEY = 'rmm-checks-page-size';
+
 function ChecksScreen({ route } = {}) {
   const { can } = useAuth();
   const toast = useToast();
   const checksQ = useQuery(['checks'], () => api.listChecks(), { invalidateOn: ['checks'], poll: 8000 });
   const devMap = useDeviceMap();
   const policiesQ = useQuery(['pols-c'], () => can('policies.view') ? api.listPolicies() : Promise.resolve({ policies: [] }), { invalidateOn: ['policies'] });
+  const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(null); // check obj or 'new'
   const [detail, setDetail] = useState(null);
   const [confirmToggle, setConfirmToggle] = useState(null);
@@ -411,6 +414,20 @@ function ChecksScreen({ route } = {}) {
   const polMap = {}; (policiesQ.data?.policies || []).forEach((p) => polMap[p.id] = p);
   const summary = { passing: 0, warning: 0, failing: 0, unknown: 0 };
   checks.forEach((c) => { if (c.enabled && !checkType(c.type).server) { const x = c.summary || {}; summary.passing += x.passing || 0; summary.warning += x.warning || 0; summary.failing += x.failing || 0; summary.unknown += x.unknown || 0; } });
+  const needle = search.trim().toLowerCase();
+  const filtered = !needle ? checks : checks.filter((c) => {
+    const ct = checkType(c.type);
+    const agg = checkAggregateStatus(c);
+    const attNames = (c.attachments || []).map((a) => a.name || (a.agent_id ? devMap[a.agent_id]?.hostname : '') || (a.policy_id ? polMap[a.policy_id]?.name : '') || '');
+    const fields = [
+      c.name, c.type, ct.label, agg,
+      ct.server ? t('rules.server') : (typeof statusLabel === 'function' ? statusLabel(agg) : ''),
+      devMap[c.agent_id]?.hostname, polMap[c.policy_id]?.name, c.proposed_by, ...attNames,
+    ];
+    return fields.some((v) => String(v || '').toLowerCase().includes(needle));
+  });
+  const paging = useListPaging(CHECKS_PAGE_SIZE_KEY, needle);
+  const paged = pageList(filtered, paging.page, paging.pageSize);
   const toggle = async (c) => {
     try {
       // Where a check applies changes through its attachments, not this PUT.
@@ -435,6 +452,23 @@ function ChecksScreen({ route } = {}) {
         <div className="rounded-xl border border-line bg-elevated px-3.5 py-3"><div className="text-[11px] text-muted">{t('status.unknown')}</div><div className="text-[22px] font-semibold text-faint tabular">{summary.unknown}</div></div>
       </div>
 
+      <Card className="mb-4">
+        <div className="flex flex-wrap items-center gap-2 p-2.5">
+          <div className="relative flex-1 min-w-[200px]">
+            <Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('checks.search')} className="pl-9" />
+          </div>
+          {search && <Button variant="ghost" onClick={() => setSearch('')}>{t('action.clear')}</Button>}
+        </div>
+      </Card>
+
+      {checksQ.error && checks.length > 0 && (
+        <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{checksQ.error.message && <div className="text-[12px] opacity-90">{checksQ.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={checksQ.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
+
       <Card className="overflow-hidden">
         <table className="w-full text-left">
           <thead><tr className="text-[11px] uppercase tracking-wide text-faint border-b border-line">
@@ -443,7 +477,7 @@ function ChecksScreen({ route } = {}) {
             <th className="font-semibold px-3 py-2.5">{t('checks.col.interval')}</th><th className="font-semibold px-3 py-2.5">{t('checks.col.enabled')}</th><th className="font-semibold px-4 py-2.5 text-right">{t('checks.col.latest')}</th>
           </tr></thead>
           <tbody className="divide-y divide-line">
-            {checks.map((c) => {
+            {paged.items.map((c) => {
               const ct = checkType(c.type);
               return (
                 <tr key={c.id} onClick={() => setDetail(c)} className="cursor-pointer hover:bg-elevated/40 transition">
@@ -460,7 +494,10 @@ function ChecksScreen({ route } = {}) {
           </tbody>
         </table>
         {checksQ.loading && <div className="p-4 space-y-2">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-8 w-full" />)}</div>}
-        {!checksQ.loading && checks.length === 0 && <EmptyState icon="check" title={t('checks.none')} msg={t('checks.noneMsg')} />}
+        {!checksQ.loading && checksQ.error && checks.length === 0 && <EmptyState icon="alert" title={t('dmon.loadFailed')} msg={checksQ.error.message} action={<Button variant="secondary" icon="refresh" onClick={checksQ.refetch}>{t('action.retry')}</Button>} />}
+        {!checksQ.loading && !checksQ.error && checks.length === 0 && <EmptyState icon="check" title={t('checks.none')} msg={t('checks.noneMsg')} />}
+        {!checksQ.loading && checks.length > 0 && filtered.length === 0 && <EmptyState icon="search" title={t('ui.noMatches')} msg={t('checks.noMatch')} />}
+        {!checksQ.loading && filtered.length > 0 && <ListPager name="checks" pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       </Card>
 
       <CheckDetail check={detail} onClose={() => setDetail(null)} devMap={devMap} canViewOverrides={!!defaultsQ.data?.can_manage} onEdit={(c) => { setDetail(null); setEditing(c); }} />
@@ -1040,6 +1077,7 @@ function TasksScreen() {
   // Names and definitions of the checks a task that runs on check failure is linked to.
   const checksQ = useQuery(['checks-t'], () => can('checks.view') ? api.listChecks() : Promise.resolve({ checks: [] }), { invalidateOn: ['checks'] });
   const checkNames = {}; const checksById = {}; (checksQ.data?.checks || []).forEach((c) => { checkNames[c.id] = c.name; checksById[c.id] = c; });
+  const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(null);
   const [confirmToggleTask, setConfirmToggleTask] = useState(null);
   // An AI proposal is switched on through its review, never a bare toggle.
@@ -1048,6 +1086,20 @@ function TasksScreen() {
   const tasks = tasksQ.data?.tasks || [];
   const polMap = {}; (policiesQ.data?.policies || []).forEach((p) => polMap[p.id] = p);
   const scriptMap = {}; (scriptsQ.data?.scripts || []).forEach((s) => scriptMap[s.id] = s);
+  const needle = search.trim().toLowerCase();
+  const filtered = !needle ? tasks : tasks.filter((task) => {
+    const sc = scriptMap[task.script_id];
+    const attNames = (task.attachments || []).map((a) => a.name || (a.agent_id ? devMap[a.agent_id]?.hostname : '') || (a.policy_id ? polMap[a.policy_id]?.name : '') || '');
+    const fields = [
+      task.name, task.schedule_kind, task.shell, task.timezone, task.proposed_by,
+      taskSchedule(task, checkNames), sc?.name || t('tasks.inline'),
+      task.schedule_kind === 'on_check_failure' ? t('tasks.whereChecksFail') : '',
+      devMap[task.agent_id]?.hostname, polMap[task.policy_id]?.name, ...attNames,
+    ];
+    return fields.some((v) => String(v || '').toLowerCase().includes(needle));
+  });
+  const paging = useListPaging('rmm-tasks-page-size', needle);
+  const paged = pageList(filtered, paging.page, paging.pageSize);
 
   const toggle = async (task) => {
     // Task updates use PUT, so the server validates the entire schedule. Keep
@@ -1076,6 +1128,21 @@ function TasksScreen() {
         <PageHeader title={t('title.tasks')} subtitle={t('tasks.subtitle')}
         actions={can('tasks.manage') && <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>{t('tasks.new')}</Button>} />
       <EditProposalsPanel kind="task" />
+      <Card className="mb-4">
+        <div className="flex flex-wrap items-center gap-2 p-2.5">
+          <div className="relative flex-1 min-w-[200px]">
+            <Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('tasks.search')} className="pl-9" />
+          </div>
+          {search && <Button variant="ghost" onClick={() => setSearch('')}>{t('action.clear')}</Button>}
+        </div>
+      </Card>
+      {tasksQ.error && tasks.length > 0 && (
+        <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{tasksQ.error.message && <div className="text-[12px] opacity-90">{tasksQ.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={tasksQ.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
       <Card className="overflow-hidden">
         <table className="w-full text-left">
           <thead><tr className="text-[11px] uppercase tracking-wide text-faint border-b border-line">
@@ -1084,7 +1151,7 @@ function TasksScreen() {
             <th className="font-semibold px-3 py-2.5">{t('checks.col.enabled')}</th><th className="font-semibold px-4 py-2.5 text-right">{t('alerts.col.actions')}</th>
           </tr></thead>
           <tbody className="divide-y divide-line">
-            {tasks.map((task) => {
+            {paged.items.map((task) => {
               const sc = scriptMap[task.script_id];
               return (
                 <tr key={task.id} className="hover:bg-elevated/40 transition">
@@ -1099,7 +1166,10 @@ function TasksScreen() {
             })}
           </tbody>
         </table>
-        {!tasksQ.loading && tasks.length === 0 && <EmptyState icon="tasks" title={t('tasks.none')} msg={t('tasks.noneMsg')} />}
+        {!tasksQ.loading && tasksQ.error && tasks.length === 0 && <EmptyState icon="alert" title={t('dmon.loadFailed')} msg={tasksQ.error.message} action={<Button variant="secondary" icon="refresh" onClick={tasksQ.refetch}>{t('action.retry')}</Button>} />}
+        {!tasksQ.loading && !tasksQ.error && tasks.length === 0 && <EmptyState icon="tasks" title={t('tasks.none')} msg={t('tasks.noneMsg')} />}
+        {!tasksQ.loading && tasks.length > 0 && filtered.length === 0 && <EmptyState icon="search" title={t('ui.noMatches')} msg={t('tasks.noMatch')} />}
+        {!tasksQ.loading && filtered.length > 0 && <ListPager name="tasks" pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       </Card>
       {editing && <TaskEditor task={editing === 'new' ? null : editing} onClose={() => setEditing(null)} devMap={devMap} policies={policiesQ.data?.policies || []} scripts={scriptsQ.data?.scripts || []} />}
       <ReviewModal open={!!reviewTask} onClose={() => setReviewTask(null)} busy={reviewBusy}

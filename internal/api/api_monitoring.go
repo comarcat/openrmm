@@ -163,6 +163,11 @@ func (s *Server) listChecks(w http.ResponseWriter, r *http.Request) {
 	if policyID != "" && !s.requirePolicy(w, r, policyID, false) {
 		return
 	}
+	p, errMsg := parseListQuery(r, 0)
+	if errMsg != "" {
+		writeErr(w, http.StatusBadRequest, errMsg)
+		return
+	}
 	checks, err := s.store.ListChecks(r.Context(), agentID, policyID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -187,6 +192,21 @@ func (s *Server) listChecks(w http.ResponseWriter, r *http.Request) {
 		}
 		checks = f
 	}
+	if p.Q != "" {
+		matched := checks[:0]
+		for _, c := range checks {
+			fields := make([]string, 0, 3+len(c.Attachments))
+			fields = append(fields, c.Name, c.Type, c.ProposedBy)
+			for _, att := range c.Attachments {
+				fields = append(fields, att.Name)
+			}
+			if anyContainsFold(p.Q, fields...) {
+				matched = append(matched, c)
+			}
+		}
+		checks = matched
+	}
+	checks, total := slicePage(checks, p.Limit, p.Offset)
 	uid := s.scopeUserID(r)
 	for i := range checks {
 		instances, err := s.store.CheckInstances(r.Context(), checks[i].ID, uid, uid != "")
@@ -197,7 +217,12 @@ func (s *Server) listChecks(w http.ResponseWriter, r *http.Request) {
 		checks[i].Instances = instances
 		checks[i].Summary = summarizeCheckInstances(instances)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"checks": checks})
+	resp := map[string]any{"checks": checks, "total": total}
+	if p.HasPagination {
+		resp["limit"] = p.Limit
+		resp["offset"] = p.Offset
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func summarizeCheckInstances(instances []models.CheckInstance) *models.CheckSummary {
@@ -413,6 +438,11 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	if policyID != "" && !s.requirePolicy(w, r, policyID, false) {
 		return
 	}
+	p, errMsg := parseListQuery(r, 0)
+	if errMsg != "" {
+		writeErr(w, http.StatusBadRequest, errMsg)
+		return
+	}
 	tasks, err := s.store.ListTasks(r.Context(), agentID, policyID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -437,7 +467,27 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		tasks = f
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+	if p.Q != "" {
+		matched := tasks[:0]
+		for _, t := range tasks {
+			fields := make([]string, 0, 5+len(t.Attachments))
+			fields = append(fields, t.Name, t.ScheduleKind, t.Shell, t.Timezone, t.ProposedBy)
+			for _, att := range t.Attachments {
+				fields = append(fields, att.Name)
+			}
+			if anyContainsFold(p.Q, fields...) {
+				matched = append(matched, t)
+			}
+		}
+		tasks = matched
+	}
+	tasks, total := slicePage(tasks, p.Limit, p.Offset)
+	resp := map[string]any{"tasks": tasks, "total": total}
+	if p.HasPagination {
+		resp["limit"] = p.Limit
+		resp["offset"] = p.Offset
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {

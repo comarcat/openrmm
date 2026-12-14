@@ -13,6 +13,11 @@ import (
 )
 
 func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request) {
+	p, errMsg := parseListQuery(r, 0)
+	if errMsg != "" {
+		writeErr(w, http.StatusBadRequest, errMsg)
+		return
+	}
 	var policies []models.Policy
 	var err error
 	if uid := s.scopeUserID(r); uid != "" {
@@ -24,7 +29,22 @@ func (s *Server) listPolicies(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"policies": policies})
+	if p.Q != "" {
+		matched := policies[:0]
+		for _, pol := range policies {
+			if anyContainsFold(p.Q, pol.Name, pol.Description, pol.ProposedBy) {
+				matched = append(matched, pol)
+			}
+		}
+		policies = matched
+	}
+	policies, total := slicePage(policies, p.Limit, p.Offset)
+	resp := map[string]any{"policies": policies, "total": total}
+	if p.HasPagination {
+		resp["limit"] = p.Limit
+		resp["offset"] = p.Offset
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) createPolicy(w http.ResponseWriter, r *http.Request) {

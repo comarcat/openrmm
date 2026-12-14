@@ -479,7 +479,7 @@ const api = {
   deleteSite(id) { return DELETE('/api/sites/' + id); },
 
   /* ---- scripts ---- */
-  listScripts() { return GET('/api/scripts'); },
+  listScripts(params) { return GET('/api/scripts' + qs(params)); },
   // Edits the AI proposed to a script, check, task, policy or patch policy.
   listEditProposals(params) { return GET('/api/edit-proposals' + qs(params || {})); },
   getEditProposal(id) { return GET('/api/edit-proposals/' + id); },
@@ -556,7 +556,7 @@ const api = {
   runTask(id) { return POST('/api/tasks/' + id + '/run', {}); },
 
   /* ---- policies ---- */
-  listPolicies() { return GET('/api/policies'); },
+  listPolicies(params) { return GET('/api/policies' + qs(params)); },
   createPolicy(body) { return POST('/api/policies', body); },
   updatePolicy(id, body) { return PUT('/api/policies/' + id, body); },
   deletePolicy(id) { return DELETE('/api/policies/' + id); },
@@ -602,7 +602,7 @@ const api = {
   // The same rows as a CSV the server builds, filtered by the caller's access
   // and budgeted per account; saved with the caller's credentials.
   downloadComplianceReport() { return api.downloadExport('/api/reports/compliance/csv'); },
-  listPatchPolicies() { return GET('/api/patch-policies'); },
+  listPatchPolicies(params) { return GET('/api/patch-policies' + qs(params)); },
   createPatchPolicy(b) { return POST('/api/patch-policies', b); },
   updatePatchPolicy(id, b) { return PUT('/api/patch-policies/' + id, b); },
   deletePatchPolicy(id) { return DELETE('/api/patch-policies/' + id); },

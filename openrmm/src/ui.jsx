@@ -46,16 +46,22 @@ function useQuery(deps, fn, opts = {}) {
   const [state, setState] = useState({ data: opts.initial, loading: true, error: null });
   const fnRef = useRef(fn); fnRef.current = fn;
   const mounted = useRef(true);
-  const load = useCallback(async (silent) => {
+  const seqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const load = useCallback(async (silent, skipIfBusy) => {
+    if (skipIfBusy && inFlightRef.current) return;
+    const seq = ++seqRef.current;
+    inFlightRef.current = true;
     if (!silent) setState((s) => ({ ...s, loading: s.data === undefined }));
-    try { const d = await fnRef.current(); if (mounted.current) setState({ data: d, loading: false, error: null }); }
-    catch (e) { if (mounted.current) setState((s) => ({ ...s, loading: false, error: e })); }
+    try { const d = await fnRef.current(); if (mounted.current && seq === seqRef.current) setState({ data: d, loading: false, error: null }); }
+    catch (e) { if (mounted.current && seq === seqRef.current) setState((s) => ({ ...s, loading: false, error: e })); }
+    finally { if (seq === seqRef.current) inFlightRef.current = false; }
   }, []);
   useEffect(() => {
     mounted.current = true; load();
     const invalidate = opts.invalidateOn;
     const off = window.dataBus.sub((k) => { if (k === '*' || !invalidate || invalidate.includes(k)) load(true); });
-    let timer; if (opts.poll) timer = setInterval(() => load(true), opts.poll);
+    let timer; if (opts.poll) timer = setInterval(() => load(true, true), opts.poll);
     return () => { mounted.current = false; off(); if (timer) clearInterval(timer); };
     // eslint-disable-next-line
   }, deps);
@@ -724,9 +730,78 @@ function ConfirmDialog({ open, onClose, onConfirm, title, body, confirmLabel = t
   );
 }
 
+/* ------------------------------ list paging ------------------------------- */
+// Shared pagination controls across operator lists, matching Reports and
+// Patches: 50, 100 (default), 250 or 500 items per page, remembered per list in
+// localStorage. Tampered or unexpected values always fall back to 100.
+const LIST_PAGE_SIZES = [50, 100, 250, 500];
+function readListPageSize(key) {
+  try {
+    const n = Number(localStorage.getItem(key));
+    return LIST_PAGE_SIZES.includes(n) ? n : 100;
+  } catch (e) {
+    return 100;
+  }
+}
+function saveListPageSize(key, n) {
+  const size = LIST_PAGE_SIZES.includes(Number(n)) ? Number(n) : 100;
+  try { localStorage.setItem(key, String(size)); } catch (e) {}
+  return size;
+}
+function pageMeta(total, page, pageSize) {
+  const size = LIST_PAGE_SIZES.includes(Number(pageSize)) ? Number(pageSize) : 100;
+  const count = Math.max(0, Math.floor(Number(total) || 0));
+  const pageCount = Math.max(1, Math.ceil(count / size));
+  const current = Math.min(Math.max(0, Math.floor(Number(page) || 0)), pageCount - 1);
+  const first = count ? current * size + 1 : 0;
+  const last = Math.min(count, (current + 1) * size);
+  return { total: count, first, last, current, pageCount, pageSize: size };
+}
+function pageList(items, page, pageSize) {
+  const list = Array.isArray(items) ? items : [];
+  const meta = pageMeta(list.length, page, pageSize);
+  return {
+    ...meta,
+    items: list.slice(meta.current * meta.pageSize, (meta.current + 1) * meta.pageSize),
+  };
+}
+function useListPaging(storageKey, resetKey) {
+  const [pageSize, setPageSize] = useState(() => readListPageSize(storageKey));
+  const key = String(resetKey ?? '') + '\n' + pageSize;
+  const [paging, setPaging] = useState({ key, page: 0 });
+  // Forget the old page synchronously when filters, search, tab or page size
+  // change, so returning to an earlier filter always opens at page 1.
+  if (paging.key !== key) setPaging({ key, page: 0 });
+  const page = paging.key === key ? paging.page : 0;
+  const setPage = (next) => setPaging({ key, page: Math.max(0, Math.floor(Number(next) || 0)) });
+  const onPageSize = (n) => setPageSize(saveListPageSize(storageKey, n));
+  return { page, pageSize, setPage, onPageSize };
+}
+function ListPager({ name, pageSize, onPageSize, info, onPage, standalone = false }) {
+  if (!info || !info.total) return null;
+  const bar = (
+    <div data-pager={name} className={cx('flex flex-wrap items-center justify-between gap-3 px-4 min-h-11 py-1.5', !standalone && 'border-t border-line')}>
+      <div className="flex items-center gap-2 text-[12px] text-muted">
+        <span>{t('rep.rowsPerPage')}</span>
+        <Select aria-label={t('rep.rowsPerPage')} value={String(pageSize)} onChange={(e) => onPageSize(Number(e.target.value))} className="h-7 w-[84px] text-[12px]">
+          {LIST_PAGE_SIZES.map((n) => <option key={n} value={String(n)}>{n}</option>)}
+        </Select>
+        <span className="text-faint tabular">{t('rep.showing', { range: `${info.first}–${info.last}`, total: info.total })}</span>
+      </div>
+      <div className="flex items-center gap-1.5 text-[12px] text-muted">
+        <Button size="icon" variant="ghost" icon="chevleft" disabled={info.current === 0} onClick={() => onPage(info.current - 1)} title={t('rep.prevPage')} />
+        <span className="tabular px-1">{t('audit.pageOf', { page: info.current + 1, pages: info.pageCount })}</span>
+        <Button size="icon" variant="ghost" icon="chevright" disabled={info.current >= info.pageCount - 1} onClick={() => onPage(info.current + 1)} title={t('rep.nextPage')} />
+      </div>
+    </div>
+  );
+  return standalone ? <Card className="mt-4 overflow-hidden">{bar}</Card> : bar;
+}
+
 Object.assign(window, {
   cx, timeAgo, fmtTime, fmtClock, minuteToHHMM, browserTimezone, scheduleZone, TimezoneSelect, useQuery, useMutation, useToast, ToastProvider,
   Button, Spinner, StatusPill, STATUS_META, statusLabel, Card, Drawer, Modal, Tabs, Field, Input, JobTimeoutField, Textarea, Select, Combobox, Toggle, inputCls,
   Avatar, RoleBadge, Kbd, Skeleton, EmptyState, ErrorBoundary, Tip, CopyButton, CodeBlock, CodeEditor, OutputBlock, Sparkline, ConfirmDialog, FormDialog,
   csvEscape, toCSV, downloadText,
+  LIST_PAGE_SIZES, readListPageSize, saveListPageSize, pageMeta, pageList, useListPaging, ListPager,
 });
