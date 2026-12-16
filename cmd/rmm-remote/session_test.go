@@ -77,7 +77,7 @@ func TestReadSessionFile(t *testing.T) {
 
 	t.Run("oversized_rejected_and_unlinked", func(t *testing.T) {
 		path := filepath.Join(dir, "big.json")
-		payload := append([]byte(`{"relay":"wss://x","ticket":"`), bytes.Repeat([]byte("a"), 17<<10)...)
+		payload := append([]byte(`{"relay":"wss://x","ticket":"`), bytes.Repeat([]byte("a"), 65<<10)...)
 		payload = append(payload, []byte(`"}`)...)
 		if err := os.WriteFile(path, payload, 0o600); err != nil {
 			t.Fatal(err)

@@ -876,7 +876,7 @@ func hashIfSet(token string) *string {
 func scanRemoteSession(row pgx.Row) (*models.RemoteSession, error) {
 	var rs models.RemoteSession
 	err := row.Scan(&rs.ID, &rs.AgentID, &rs.Provider, &rs.Status, &rs.Token, &rs.ConnectURL,
-		&rs.CreatedBy, &rs.CreatedAt, &rs.ExpiresAt, &rs.E2E, &rs.RequireApproval)
+		&rs.CreatedBy, &rs.CreatedAt, &rs.ExpiresAt, &rs.E2E, &rs.RequireApproval, &rs.ConsentDecision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -886,7 +886,7 @@ func scanRemoteSession(row pgx.Row) (*models.RemoteSession, error) {
 	return &rs, nil
 }
 
-const remoteSessionCols = `id, agent_id, provider, status, token, connect_url, created_by, created_at, expires_at, e2e, require_approval`
+const remoteSessionCols = `id, agent_id, provider, status, token, connect_url, created_by, created_at, expires_at, e2e, require_approval, consent_decision`
 
 // GetRemoteSessionForAuthorization returns non-secret session metadata used to
 // revalidate a viewer's current permission and device scope before ticket use.

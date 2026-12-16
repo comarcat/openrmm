@@ -36,10 +36,11 @@ type approvalLinux struct {
 	conn      net.Conn
 	r         *bufio.Reader
 	root      uint32
-	rootW     int
-	rootH     int
-	rootDepth byte
-	win       uint32
+	rootW      int
+	rootH      int
+	rootDepth  byte
+	maxReqLen  int
+	win        uint32
 	gc, font  uint32
 	xidBase   uint32
 	xidMask   uint32
@@ -57,17 +58,40 @@ type approvalLinux struct {
 	closed bool
 }
 
+// approvedLinuxSess binds an approval-gated Linux desktop session to the exact
+// active logind session and UID that clicked Allow so media_linux.go terminates
+// the session if the user logs out or switches to another user.
+var approvedLinuxSess struct {
+	mu   sync.Mutex
+	ok   bool
+	sess linuxGraphicalSession
+}
+
+func setApprovedLinuxSession(s linuxGraphicalSession) {
+	approvedLinuxSess.mu.Lock()
+	approvedLinuxSess.sess = s
+	approvedLinuxSess.ok = true
+	approvedLinuxSess.mu.Unlock()
+}
+
+func getApprovedLinuxSession() (linuxGraphicalSession, bool) {
+	approvedLinuxSess.mu.Lock()
+	defer approvedLinuxSess.mu.Unlock()
+	return approvedLinuxSess.sess, approvedLinuxSess.ok
+}
+
 // promptEndUserApproval shows a native X11 Allow/Deny dialog on the active
-// graphical display. If no X11 display is reachable, it fails closed (denied).
+// unlocked graphical user session. If no verified user display is reachable
+// (headless, greeter, locked screen, or untrusted X server peer), it fails closed.
 func promptEndUserApproval(req approvalRequest) string {
-	disp, auth, ok := findActiveX()
+	disp, auth, sess, ok := findActiveXForApproval()
 	if !ok {
-		log.Printf("approval: no active X11 display found; failing closed")
+		log.Printf("approval: no active unlocked graphical user session found; failing closed")
 		return models.RemoteConsentDenied
 	}
-	conn, dnum, err := dialDisplay(disp)
+	conn, dnum, err := dialDisplayVerified(disp, 0, sess.UID)
 	if err != nil {
-		log.Printf("approval: dial X11 %s failed (%v); failing closed", disp, err)
+		log.Printf("approval: verified X11 dial %s failed (%v); failing closed", disp, err)
 		return models.RemoteConsentDenied
 	}
 	defer conn.Close()
@@ -106,13 +130,15 @@ func promptEndUserApproval(req approvalRequest) string {
 	d.setTitle(req.Title)
 
 	var icon []uint32
-	if len(req.LogoPNG) > 0 {
-		icon = netWMIcon([][]byte{req.LogoPNG})
+	if req.LogoImg != nil {
+		icon = netWMIconScaled(req.LogoImg)
 	} else {
 		icon = embeddedIcon()
 	}
 	if wmIcon != 0 && len(icon) > 0 {
-		d.write(changePropCardinals(d.win, wmIcon, icon))
+		if reqBytes := changePropCardinalsBounded(d.win, wmIcon, icon, d.maxReqLen); len(reqBytes) > 0 {
+			d.write(reqBytes)
+		}
 	}
 	if wmState != 0 && above != 0 {
 		d.changeProp32(wmState, xaAtom, above)
@@ -135,16 +161,19 @@ func promptEndUserApproval(req approvalRequest) string {
 				}
 				return
 			}
+			synthetic := ev[0]&0x80 != 0
 			switch ev[0] & 0x7f {
 			case evtExpose:
 				if le.Uint16(ev[16:]) == 0 {
 					d.redraw()
 				}
 			case evtButtonPress:
-				if ev[1] == 1 {
+				// Ignore synthetic XSendEvent button presses on the consent dialog.
+				if !synthetic && ev[1] == 1 {
 					px := int(int16(le.Uint16(ev[24:])))
 					py := int(int16(le.Uint16(ev[26:])))
 					if linuxAllowBtn.contains(px, py) {
+						setApprovedLinuxSession(sess)
 						select {
 						case decisionCh <- models.RemoteConsentApproved:
 						default:
@@ -245,7 +274,7 @@ func (d *approvalLinux) handshake(name, data []byte) bool {
 	d.xidMask = u32()
 	_ = u32()
 	vlen := int(u16())
-	_ = u16()
+	d.maxReqLen = int(u16())
 	_ = u8()
 	nfmt := int(u8())
 	p += 4

@@ -469,6 +469,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 	// next session, since macOS does not hand capture rights to a process that
 	// has already been refused them.
 	clipMirror := &clipboardMirror{}
+	approvalGuard := newApprovalLockGuard(opts.approvalLockDir)
 	// Mirror the endpoint's clipboard to the technician for as long as the
 	// session lasts, so a copy on the remote screen can be pasted at home.
 	if opts.clipboard {
@@ -564,7 +565,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 						sendJSON(map[string]any{"t": "paste", "ok": false, "err": "Could not write the macOS clipboard."})
 						continue
 					}
-					if cm.Paste {
+					if cm.Paste && !approvalGuard.pending() {
 						// Clipboard write is synchronous; serialize Command-V with
 						// every other input event instead of racing a fixed delay.
 						select {
@@ -575,12 +576,18 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 					}
 				}
 			case "cad":
+				if approvalGuard.pending() {
+					continue
+				}
 				select {
 				case inputCh <- data:
 				case <-done:
 					return
 				}
 			case "m", "b", "w", "k":
+				if approvalGuard.pending() {
+					continue
+				}
 				select {
 				case inputCh <- data:
 				default:

@@ -16,6 +16,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/p1ngu/rmm/internal/e2e"
 	"github.com/p1ngu/rmm/internal/models"
 )
 
@@ -200,5 +201,74 @@ func TestAwaitEndUserApprovalCancelsOnViewerDisconnect(t *testing.T) {
 	})
 	if err != nil || approved {
 		t.Fatalf("got approved=%v err=%v, want false/nil", approved, err)
+	}
+}
+
+func TestReadSessionFileAcceptsMaxSizeLogoPNG(t *testing.T) {
+	// Worst-case 32 KiB PNG (~43.7 KiB base64) plus full E2E and approval fields
+	// must pass readSessionFile cleanly without hitting maxSessionParams.
+	rawLogo := bytes.Repeat([]byte{0xAB}, 32<<10)
+	sp := e2e.SessionParams{
+		Relay:              "wss://rmm.example.test/ws/remote?role=agent&session=sess-max-logo",
+		Ticket:             "agent-ticket-0123456789abcdef0123456789abcdef",
+		E2E:                true,
+		SessionID:          "00000000-0000-0000-0000-000000000001",
+		AgentID:            "00000000-0000-0000-0000-000000000002",
+		Kind:               "desktop",
+		EKPriv:             base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)),
+		ViewerKey:          base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{2}, 65)),
+		IKPub:              base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 65)),
+		SigDel:             base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{4}, 64)),
+		Exp:                time.Now().Add(5 * time.Minute).Unix(),
+		RequireApproval:    true,
+		ApprovalTimeoutSec: 600,
+		RequesterName:      "technician.example",
+		ChatTechName:       "technician.example",
+		ChatLogoPNG:        base64.StdEncoding.EncodeToString(rawLogo),
+		ConsentResultPath:  "/etc/rmm-agent/remote-sessions/consent-0123456789abcdef.json",
+		ApprovalLockDir:    "/etc/rmm-agent/remote-sessions",
+	}
+	body, err := json.Marshal(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "parameters.json")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readSessionFile(path)
+	if err != nil {
+		t.Fatalf("readSessionFile rejected max-size logo (%d bytes): %v", len(body), err)
+	}
+	if got.ChatLogoPNG != sp.ChatLogoPNG || got.ApprovalLockDir != sp.ApprovalLockDir {
+		t.Fatalf("session params round-trip mismatch")
+	}
+}
+
+func TestApprovalLockGuardSuppressesInputWhileMarkerActive(t *testing.T) {
+	dir := t.TempDir()
+	g := newApprovalLockGuard(dir)
+	if g.pending() {
+		t.Fatal("expected pending=false on empty dir")
+	}
+
+	marker := filepath.Join(dir, "approval-pending-1234")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Reset cache timestamp so the check observes the new marker immediately.
+	g.checked = time.Time{}
+	if !g.pending() {
+		t.Fatal("expected pending=true while approval marker exists")
+	}
+
+	// Stale markers (> 15m old) must not keep input locked forever.
+	old := time.Now().Add(-20 * time.Minute)
+	if err := os.Chtimes(marker, old, old); err != nil {
+		t.Fatal(err)
+	}
+	g.checked = time.Time{}
+	if g.pending() {
+		t.Fatal("expected pending=false for stale marker")
 	}
 }

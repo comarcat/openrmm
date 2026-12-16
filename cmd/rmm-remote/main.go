@@ -141,6 +141,7 @@ func main() {
 		chatLogoPNG:        logoPNG,
 		chatLogoImg:        logoImg,
 		consentResultPath:  sp.ConsentResultPath,
+		approvalLockDir:    sp.ApprovalLockDir,
 	}
 	if *filesOnly {
 		opts.allowFiles = !isGuest
@@ -187,6 +188,7 @@ type sessionOptions struct {
 	chatLogoPNG        []byte
 	chatLogoImg        *image.NRGBA
 	consentResultPath  string
+	approvalLockDir    string
 }
 
 // sessionParams is what the agent hands to a sidecar via -session.
@@ -200,7 +202,7 @@ func readSessionFile(path string) (sessionParams, error) {
 	if err != nil {
 		return p, err
 	}
-	const maxSessionParams = 16 << 10
+	const maxSessionParams = 64 << 10
 	b, err := io.ReadAll(io.LimitReader(f, maxSessionParams+1))
 	_ = f.Close()
 	_ = os.Remove(path)

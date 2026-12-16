@@ -26,30 +26,50 @@ func loggedInUser() string {
 	return utmpSessionUser(users)
 }
 
+// interactiveApprovalUser reports a local unlocked graphical desktop user able
+// to see and answer an X11/Wayland approval dialog, failing closed on SSH-only,
+// locked-screen, or display-manager greeter states.
+func interactiveApprovalUser() string {
+	if sessions, ok := logindSessions(); ok {
+		return logindGraphicalApprovalUser(sessions)
+	}
+	users, err := host.Users()
+	if err != nil {
+		return ""
+	}
+	return utmpGraphicalApprovalUser(users)
+}
+
+func logindSessions() ([]logindSession, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	list, err := loginctl(ctx, "list-sessions", "--no-legend", "--no-pager")
+	if err != nil {
+		return nil, false
+	}
+	ids := loginctlSessionIDs(list)
+	if len(ids) == 0 {
+		return nil, true
+	}
+	args := append([]string{"show-session", "--no-pager",
+		"-p", "Id", "-p", "Name", "-p", "Class", "-p", "State", "-p", "Seat", "-p", "Remote", "-p", "Active", "-p", "Type", "-p", "LockedHint"}, ids...)
+	show, err := loginctl(ctx, args...)
+	if err != nil {
+		return nil, false
+	}
+	return parseLoginctlShow(show), true
+}
+
 // logindUser asks loginctl for the sessions. ok is false when logind cannot
 // answer (no loginctl, or no logind running, as in a container), and the
 // caller falls back to utmp. When logind answers, its word is final, even if
 // no one is logged in.
 func logindUser() (user string, ok bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	list, err := loginctl(ctx, "list-sessions", "--no-legend", "--no-pager")
-	if err != nil {
+	sessions, ok := logindSessions()
+	if !ok {
 		return "", false
 	}
-	ids := loginctlSessionIDs(list)
-	if len(ids) == 0 {
-		return "", true
-	}
-	args := append([]string{"show-session", "--no-pager",
-		"-p", "Id", "-p", "Name", "-p", "Class", "-p", "State", "-p", "Seat", "-p", "Remote", "-p", "Active"}, ids...)
-	show, err := loginctl(ctx, args...)
-	if err != nil {
-		// A session can end between the two calls; show-session then fails for
-		// the whole list. The next heartbeat asks again.
-		return "", false
-	}
-	return logindSessionUser(parseLoginctlShow(show)), true
+	return logindSessionUser(sessions), true
 }
 
 // loginctlPaths are where systemd installs loginctl. The agent runs as root,

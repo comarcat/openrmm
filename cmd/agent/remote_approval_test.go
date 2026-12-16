@@ -164,3 +164,41 @@ func TestStartRemoteSessionDeniesWhenNoUserSignedIn(t *testing.T) {
 		t.Fatal("viewer did not receive no_user consent_result frame")
 	}
 }
+
+func TestReadConsentResultBoundedRejectsOversizedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "consent.json")
+	if err := os.WriteFile(path, []byte(strings.Repeat("A", maxConsentResultBytes+64)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readConsentResultBounded(path); err == nil {
+		t.Fatal("expected oversized consent file to be rejected")
+	}
+}
+
+func TestInteractiveApprovalUserFiltersSSHLockedGreeterAndRDP(t *testing.T) {
+	sessions := []logindSession{
+		{ID: "1", Name: "sshuser", Class: "user", State: "active", Remote: true, Active: true, Type: "tty"},
+		{ID: "c1", Name: "gdm", Class: "greeter", State: "active", Seat: "seat0", Active: true, Type: "x11"},
+		{ID: "2", Name: "lockeduser", Class: "user", State: "active", Seat: "seat0", Active: true, Type: "x11", LockedHint: true},
+		{ID: "3", Name: "inactiveuser", Class: "user", State: "online", Seat: "seat0", Active: false, Type: "x11"},
+	}
+	if got := logindGraphicalApprovalUser(sessions); got != "" {
+		t.Fatalf("expected empty approval user for SSH/greeter/locked/inactive sessions, got %q", got)
+	}
+	sessions = append(sessions, logindSession{
+		ID: "4", Name: "alice", Class: "user", State: "active", Seat: "seat0", Active: true, Type: "x11", LockedHint: false,
+	})
+	if got := logindGraphicalApprovalUser(sessions); got != "alice" {
+		t.Fatalf("expected alice, got %q", got)
+	}
+
+	// Windows RDP-only session (not on consoleID=1) must fail closed for approval.
+	winRDPOnly := []winSession{{ID: 2, Domain: "CORP", User: "rdpuser"}}
+	if got := windowsConsoleUser(winRDPOnly, 1); got != "" {
+		t.Fatalf("expected empty console user for RDP-only session, got %q", got)
+	}
+	winConsole := append(winRDPOnly, winSession{ID: 1, Domain: "CORP", User: "consoleuser"})
+	if got := windowsConsoleUser(winConsole, 1); got != `CORP\consoleuser` {
+		t.Fatalf("expected CORP\\consoleuser, got %q", got)
+	}
+}

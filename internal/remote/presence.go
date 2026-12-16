@@ -22,9 +22,15 @@ import (
 // The registry is in memory on purpose. It describes live attachments, and a
 // row that outlives the process it describes would be a lie — a server restart
 // drops every relay connection with it.
+const (
+	preApprovedTTL      = 15 * time.Minute
+	maxPreApprovedItems = 4096
+)
+
 type Presence struct {
-	mu      sync.Mutex
-	viewers map[string]map[string]Viewer // agent id -> session id -> viewer
+	mu          sync.Mutex
+	viewers     map[string]map[string]Viewer // agent id -> session id -> viewer
+	preApproved map[string]time.Time         // agentID + "\x00" + sessionID -> expiry
 }
 
 // Viewer is one attached operator. Kind mirrors the session's provider, so the
@@ -41,7 +47,25 @@ type Viewer struct {
 }
 
 func NewPresence() *Presence {
-	return &Presence{viewers: map[string]map[string]Viewer{}}
+	return &Presence{
+		viewers:     map[string]map[string]Viewer{},
+		preApproved: map[string]time.Time{},
+	}
+}
+
+func preApprovedKey(agentID, sessionID string) string {
+	return agentID + "\x00" + sessionID
+}
+
+func (p *Presence) prunePreApprovedLocked(now time.Time) {
+	if len(p.preApproved) == 0 {
+		return
+	}
+	for k, exp := range p.preApproved {
+		if now.After(exp) {
+			delete(p.preApproved, k)
+		}
+	}
 }
 
 // Join records an attachment and returns the function that removes it. The
@@ -79,6 +103,17 @@ func (p *Presence) join(v Viewer, exclusive bool) (func(), *Viewer) {
 	}
 	if p.viewers[v.AgentID] == nil {
 		p.viewers[v.AgentID] = map[string]Viewer{}
+	}
+	now := time.Now().UTC()
+	p.prunePreApprovedLocked(now)
+	if v.PendingApproval && p.preApproved != nil {
+		k := preApprovedKey(v.AgentID, v.SessionID)
+		if exp, ok := p.preApproved[k]; ok {
+			delete(p.preApproved, k)
+			if !now.After(exp) {
+				v.PendingApproval = false
+			}
+		}
 	}
 	p.viewers[v.AgentID][v.SessionID] = v
 	p.mu.Unlock()
@@ -134,23 +169,42 @@ func (p *Presence) ForUserApproved(agentID, user, kind string) []Viewer {
 }
 
 // MarkApproved clears PendingApproval on a live viewer session once the
-// authenticated endpoint agent reports that the end user clicked Allow.
+// authenticated endpoint agent reports that the end user clicked Allow. If
+// consent arrives before the viewer upgrades /ws/remote and joins presence, a
+// bounded short-TTL pre-approval marker is recorded so join() clears it
+// atomically rather than trapping PendingApproval=true for the session lifetime.
 func (p *Presence) MarkApproved(agentID, sessionID string) bool {
-	if p == nil {
+	if p == nil || agentID == "" || sessionID == "" {
 		return false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	sessions := p.viewers[agentID]
-	if sessions == nil {
-		return false
+	now := time.Now().UTC()
+	p.prunePreApprovedLocked(now)
+	if sessions := p.viewers[agentID]; sessions != nil {
+		if v, ok := sessions[sessionID]; ok {
+			v.PendingApproval = false
+			sessions[sessionID] = v
+			return true
+		}
 	}
-	v, ok := sessions[sessionID]
-	if !ok {
-		return false
+	if p.preApproved == nil {
+		p.preApproved = map[string]time.Time{}
 	}
-	v.PendingApproval = false
-	sessions[sessionID] = v
+	if len(p.preApproved) >= maxPreApprovedItems {
+		// Evict oldest entry if cap is reached so memory remains bounded.
+		var oldestKey string
+		var oldestExp time.Time
+		for k, exp := range p.preApproved {
+			if oldestKey == "" || exp.Before(oldestExp) {
+				oldestKey, oldestExp = k, exp
+			}
+		}
+		if oldestKey != "" {
+			delete(p.preApproved, oldestKey)
+		}
+	}
+	p.preApproved[preApprovedKey(agentID, sessionID)] = now.Add(preApprovedTTL)
 	return true
 }
 

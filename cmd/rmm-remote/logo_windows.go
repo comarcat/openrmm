@@ -79,7 +79,11 @@ func createIconFromNRGBA(src *image.NRGBA, size int) uintptr {
 		pix[i*4+3] = a
 	}
 
-	hMask, _, _ := procCreateBitmap.Call(uintptr(size), uintptr(size), 1, 1, 0)
+	// Zeroed 1bpp AND mask (word-aligned rows) so CreateBitmap never reads
+	// uninitialized GDI memory for icon mask bits.
+	maskStride := ((size + 15) / 16) * 2
+	maskBits := make([]byte, maskStride*size)
+	hMask, _, _ := procCreateBitmap.Call(uintptr(size), uintptr(size), 1, 1, uintptr(unsafe.Pointer(&maskBits[0])))
 	if hMask == 0 {
 		return 0
 	}

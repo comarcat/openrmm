@@ -104,6 +104,7 @@ func (b *sessionBanner) create() {
 	wc.cbSize = uint32(unsafe.Sizeof(wc))
 	if atom, _, err := procRegisterClass.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 && err != syscall.Errno(1410) {
 		log.Printf("banner: RegisterClassEx failed: %v", err)
+		b.cleanupGDI()
 		return
 	}
 
@@ -117,6 +118,7 @@ func (b *sessionBanner) create() {
 		wsPopup, uintptr(x), uintptr(y), bannerW, bannerH, 0, 0, hInst, 0)
 	if hwnd == 0 {
 		log.Printf("banner: CreateWindowEx failed")
+		b.cleanupGDI()
 		return
 	}
 	b.hwnd = hwnd
@@ -128,6 +130,21 @@ func (b *sessionBanner) create() {
 		}
 	}
 	procShowWindow.Call(hwnd, swShowNA)
+}
+
+func (b *sessionBanner) cleanupGDI() {
+	if b.brush != 0 {
+		procDeleteObject.Call(b.brush)
+		b.brush = 0
+	}
+	if b.pen != 0 {
+		procDeleteObject.Call(b.pen)
+		b.pen = 0
+	}
+	if b.font != 0 {
+		procDeleteObject.Call(b.font)
+		b.font = 0
+	}
 }
 
 func (b *sessionBanner) loop() {

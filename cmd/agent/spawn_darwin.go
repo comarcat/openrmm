@@ -265,8 +265,21 @@ func reapSessionJobs(uid, dir string) {
 	if err != nil {
 		return
 	}
+	cutoff := time.Now().Add(-15 * time.Minute)
 	for _, e := range entries {
 		name := e.Name()
+		if strings.HasPrefix(name, "consent-") && strings.HasSuffix(name, ".json") {
+			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+			continue
+		}
+		if strings.HasPrefix(name, "approval-pending-") {
+			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+			continue
+		}
 		if !strings.HasPrefix(name, sessionJobPrefix) || !strings.HasSuffix(name, ".plist") {
 			continue
 		}
@@ -368,6 +381,43 @@ func writeSessionParamsFile(path, uid string, sp e2e.SessionParams) error {
 		return fmt.Errorf("session file ownership: %w", err)
 	}
 	return nil
+}
+
+func approvalLockDir(baseDir string) string {
+	if os.Geteuid() == 0 {
+		dir := sessionJobDir()
+		_ = os.MkdirAll(dir, 0o755)
+		_ = os.Chown(dir, 0, 0)
+		_ = os.Chmod(dir, 0o755)
+		return dir
+	}
+	dir := filepath.Join(baseDir, "approval-locks")
+	_ = os.MkdirAll(dir, 0o700)
+	return dir
+}
+
+func createApprovalPendingMarker(lockDir string) func() {
+	if lockDir == "" {
+		return func() {}
+	}
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return func() {}
+	}
+	path := filepath.Join(lockDir, "approval-pending-"+hex.EncodeToString(id[:]))
+	mode := os.FileMode(0o600)
+	if os.Geteuid() == 0 {
+		mode = 0o644 // readable by console-user LaunchAgent sidecars, writable only by root
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return func() {}
+	}
+	_ = f.Close()
+	if os.Geteuid() == 0 {
+		_ = os.Chown(path, 0, 0)
+	}
+	return func() { _ = os.Remove(path) }
 }
 
 // createConsentResultFile pre-creates an empty 0600 file owned by the console

@@ -65,6 +65,7 @@ type chatLinux struct {
 	title      string
 	logoScaled *image.NRGBA
 	rootDepth  byte
+	maxReqLen  int
 	conn       net.Conn
 	r          *bufio.Reader
 
@@ -97,7 +98,7 @@ type chatLinux struct {
 // Returns nil (no error surfaced) if anything in the X handshake fails — chat is
 // best-effort and must never break the remote session.
 func newChatWindowLinux(display, authPath string, opts chatLinuxOpts, onSend func(string)) *chatLinux {
-	conn, dnum, err := dialDisplay(display)
+	conn, dnum, err := dialDisplayVerified(display, allowedXServerUIDs()...)
 	if err != nil {
 		return nil
 	}
@@ -138,13 +139,15 @@ func newChatWindowLinux(display, authPath string, opts chatLinuxOpts, onSend fun
 	c.createGC()
 	c.setTitle(opts.Title)
 	var icon []uint32
-	if len(opts.LogoPNG) > 0 {
-		icon = netWMIcon([][]byte{opts.LogoPNG})
+	if opts.LogoImg != nil {
+		icon = netWMIconScaled(opts.LogoImg)
 	} else {
 		icon = embeddedIcon()
 	}
 	if wmIcon != 0 && len(icon) > 0 {
-		c.write(changePropCardinals(c.win, wmIcon, icon))
+		if req := changePropCardinalsBounded(c.win, wmIcon, icon, c.maxReqLen); len(req) > 0 {
+			c.write(req)
+		}
 	}
 	// Don't grab keyboard focus when the window maps: the technician injects
 	// input into whatever host window is focused, so a chat window that stole
@@ -207,8 +210,8 @@ func (c *chatLinux) handshake(name, data []byte) bool {
 	c.xidBase = u32()  // resource-id base
 	c.xidMask = u32()  // resource-id mask
 	_ = u32()          // motion buffer size
-	vlen := int(u16()) // vendor length
-	_ = u16()          // max request length
+	vlen := int(u16())      // vendor length
+	c.maxReqLen = int(u16()) // max request length
 	_ = u8()           // number of screens
 	nfmt := int(u8())  // number of pixmap formats
 	_ = u8()           // image byte order
@@ -392,7 +395,7 @@ func (c *chatLinux) mapWindow() {
 }
 
 func (c *chatLinux) setTitle(title string) {
-	tb := []byte(title)
+	tb := latin1(title)
 	body := 24 + len(tb) + pad4(len(tb))
 	req := make([]byte, body)
 	req[0] = opChangeProperty
@@ -478,15 +481,14 @@ func (c *chatLinux) redraw() {
 	y := chatHeaderH + chatPad + chatLineH
 	for _, m := range c.msgs[start:] {
 		color := c.black
-		if strings.HasPrefix(m, "Tech: ") {
+		switch {
+		case strings.HasPrefix(m, "Tech: "):
 			color = 0x7135a8
 			m = c.techLabel + ": " + strings.TrimPrefix(m, "Tech: ")
-		}
-		if strings.HasPrefix(m, "You: ") {
+		case strings.HasPrefix(m, "You: "):
 			color = 0x146b38
 			m = c.self + ": " + strings.TrimPrefix(m, "You: ")
-		}
-		if strings.HasPrefix(m, chatGuestPrefix) {
+		case strings.HasPrefix(m, chatGuestPrefix):
 			color = 0xa15c00 // amber: a guest, neither the technician nor the person here
 			m = strings.TrimPrefix(m, chatGuestPrefix)
 		}

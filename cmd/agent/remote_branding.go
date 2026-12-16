@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,6 +102,21 @@ func (a *agent) syncChatLogoCache(shaHex, pngB64 string) string {
 	return base64.StdEncoding.EncodeToString(raw)
 }
 
+const maxConsentResultBytes = 1024
+
+func readConsentResultBounded(path string) ([]byte, error) {
+	f, err := openNoFollowReadOnly(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxConsentResultBytes {
+		return nil, os.ErrInvalid
+	}
+	return io.ReadAll(io.LimitReader(f, maxConsentResultBytes))
+}
+
 // watchConsentResult polls the one-shot consent file written by rmm-remote and
 // reports the endpoint decision over the authenticated /ws/agent channel.
 func (a *agent) watchConsentResult(sessionID, path, endpointUser string, timeoutSec int, cleanup func()) {
@@ -108,12 +124,18 @@ func (a *agent) watchConsentResult(sessionID, path, endpointUser string, timeout
 	if timeoutSec <= 0 {
 		timeoutSec = models.DefaultRemoteApprovalTimeoutSec
 	}
+	if timeoutSec < 10 {
+		timeoutSec = 10
+	}
+	if timeoutSec > 3600 {
+		timeoutSec = 3600
+	}
 	deadline := time.Now().Add(time.Duration(timeoutSec+60) * time.Second)
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
-		if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 && raw[len(raw)-1] == '\n' {
+		if raw, err := readConsentResultBounded(path); err == nil && len(raw) > 0 && raw[len(raw)-1] == '\n' {
 			var res struct {
 				Decision string `json:"decision"`
 			}
@@ -134,6 +156,10 @@ func (a *agent) watchConsentResult(sessionID, path, endpointUser string, timeout
 		if time.Now().After(deadline) {
 			return
 		}
-		<-ticker.C
+		select {
+		case <-a.quit:
+			return
+		case <-ticker.C:
+		}
 	}
 }

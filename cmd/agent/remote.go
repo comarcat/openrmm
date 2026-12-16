@@ -28,7 +28,7 @@ const (
 )
 
 // currentLoggedInUser is swapped in tests to exercise fail-closed no-user gating.
-var currentLoggedInUser = loggedInUser
+var currentLoggedInUser = interactiveApprovalUser
 
 // sidecarRefresh serializes sidecar refreshes so two near-simultaneous sessions
 // don't race on the temp file.
@@ -67,7 +67,8 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 		a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not prepare the remote module: %v", err))
 		return
 	}
-	if requireApproval && !sidecarSupportsRemoteApproval(bin) {
+	supportsApproval := sidecarSupportsRemoteApproval(bin)
+	if requireApproval && !supportsApproval {
 		msg := fmt.Sprintf("this device's remote module must be updated to %s or later before starting an approval-gated remote session", minSidecarVersionRemoteApproval)
 		log.Printf("remote: %s", msg)
 		a.queue(protocol.MsgRemoteConsent, protocol.RemoteConsentMsg{
@@ -84,27 +85,39 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 		a.reportRemoteFailure(rs, msg)
 		return
 	}
-	var chatLogoPNG string
-	if rs.Kind != protocol.RemoteKindFiles && rs.GuestMode == "" {
-		chatLogoPNG = a.syncChatLogoCache(rs.ChatLogoSHA256, rs.ChatLogoPNG)
+	var chatLogoPNG, chatTechName, lockDir string
+	baseDir := os.TempDir()
+	if a.statePath != "" {
+		baseDir = filepath.Dir(a.statePath)
 	}
-	needsSessionFile := rs.E2E || requireApproval || (rs.Kind != protocol.RemoteKindFiles && rs.GuestMode == "" && (rs.ChatTechName != "" || chatLogoPNG != ""))
-	if needsSessionFile && (rs.E2E || requireApproval || sidecarSupportsE2E(bin)) {
+	if supportsApproval && rs.Kind != protocol.RemoteKindFiles {
+		// Only pass branding and approval-lock fields to 0.20.0+ sidecars;
+		// older 0.19 sidecars cap -session files at 16 KiB and do not support them.
+		lockDir = approvalLockDir(baseDir)
+		if rs.GuestMode == "" {
+			chatLogoPNG = a.syncChatLogoCache(rs.ChatLogoSHA256, rs.ChatLogoPNG)
+			chatTechName = rs.ChatTechName
+		}
+	}
+	needsSessionFile := rs.E2E || requireApproval || (supportsApproval && rs.Kind != protocol.RemoteKindFiles)
+	if needsSessionFile && (rs.E2E || requireApproval || supportsApproval) {
 		var consentPath string
 		consentCleanup := func() {}
 		if requireApproval {
-			baseDir := os.TempDir()
-			if a.statePath != "" {
-				baseDir = filepath.Dir(a.statePath)
-			}
 			consentPath, consentCleanup, err = createConsentResultFile(baseDir)
 			if err != nil {
 				log.Printf("remote: could not prepare consent IPC file: %v", err)
 				a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not prepare approval state: %v", err))
 				return
 			}
+			markerCleanup := createApprovalPendingMarker(lockDir)
+			prevCleanup := consentCleanup
+			consentCleanup = func() {
+				markerCleanup()
+				prevCleanup()
+			}
 		}
-		sessionFile, err := a.writeSessionParamsFile(rs, relay, ticket, allowFiles, requireApproval, chatLogoPNG, consentPath)
+		sessionFile, err := a.writeSessionParamsFile(rs, relay, ticket, allowFiles, requireApproval, chatTechName, chatLogoPNG, consentPath, lockDir)
 		if err != nil {
 			consentCleanup()
 			log.Printf("remote: could not stage session parameters: %v", err)
@@ -277,10 +290,10 @@ func sidecarSupportsRemoteApproval(path string) bool {
 }
 
 func (a *agent) writeE2ESessionFile(rs protocol.RemoteStartMsg, relay, ticket string, allowFiles bool) (string, error) {
-	return a.writeSessionParamsFile(rs, relay, ticket, allowFiles, false, "", "")
+	return a.writeSessionParamsFile(rs, relay, ticket, allowFiles, false, "", "", "", "")
 }
 
-func (a *agent) writeSessionParamsFile(rs protocol.RemoteStartMsg, relay, ticket string, allowFiles, requireApproval bool, chatLogoPNG, consentResultPath string) (string, error) {
+func (a *agent) writeSessionParamsFile(rs protocol.RemoteStartMsg, relay, ticket string, allowFiles, requireApproval bool, chatTechName, chatLogoPNG, consentResultPath, lockDir string) (string, error) {
 	timeoutSec := rs.ApprovalTimeoutSec
 	if requireApproval && timeoutSec <= 0 {
 		timeoutSec = models.DefaultRemoteApprovalTimeoutSec
@@ -297,9 +310,10 @@ func (a *agent) writeSessionParamsFile(rs protocol.RemoteStartMsg, relay, ticket
 		RequireApproval:    requireApproval,
 		ApprovalTimeoutSec: timeoutSec,
 		RequesterName:      models.CleanRemoteDisplayName(rs.RequesterName),
-		ChatTechName:       models.CleanRemoteDisplayName(rs.ChatTechName),
+		ChatTechName:       models.CleanRemoteDisplayName(chatTechName),
 		ChatLogoPNG:        chatLogoPNG,
 		ConsentResultPath:  consentResultPath,
+		ApprovalLockDir:    lockDir,
 	}
 	if rs.E2E {
 		priv, pub, err := a.ensureDeviceIdentity()

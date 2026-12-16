@@ -115,17 +115,20 @@ static NSImage *customBrandLogo;
 @property(strong) NSWindow *window;
 @property(strong) NSTextField *countdownLabel;
 @property(strong) NSTimer *timer;
-@property(assign) NSInteger remainingSec;
+@property(strong) NSDate *deadline;
 @property(assign) BOOL finished;
 - (instancetype)initWithTitle:(NSString *)title message:(NSString *)message logo:(NSImage *)logo timeoutSec:(int)timeoutSec;
 - (void)finishWithCode:(int)code;
 @end
 
+static RMMApprovalController *approvalController;
+
 @implementation RMMApprovalController
 - (instancetype)initWithTitle:(NSString *)title message:(NSString *)message logo:(NSImage *)logo timeoutSec:(int)timeoutSec {
     self = [super init];
     if (!self) return nil;
-    self.remainingSec = timeoutSec > 0 ? timeoutSec : 600;
+    NSInteger sec = timeoutSec > 0 ? timeoutSec : 600;
+    self.deadline = [NSDate dateWithTimeIntervalSinceNow:(NSTimeInterval)sec];
     self.window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 420, 176)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
         backing:NSBackingStoreBuffered defer:NO] autorelease];
@@ -189,14 +192,18 @@ static NSImage *customBrandLogo;
     self.timer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(onTick:) userInfo:nil repeats:YES];
     return self;
 }
+- (NSInteger)remainingSeconds {
+    NSTimeInterval rem = self.deadline ? [self.deadline timeIntervalSinceNow] : 0;
+    if (rem <= 0) return 0;
+    return (NSInteger)ceil(rem);
+}
 - (void)updateCountdownText {
-    NSInteger s = self.remainingSec < 0 ? 0 : self.remainingSec;
+    NSInteger s = [self remainingSeconds];
     self.countdownLabel.stringValue = [NSString stringWithFormat:@"Auto-denies in %ld:%02ld", (long)(s / 60), (long)(s % 60)];
 }
 - (void)onTick:(NSTimer *)t {
     if (self.finished) return;
-    self.remainingSec -= 1;
-    if (self.remainingSec <= 0) {
+    if ([self remainingSeconds] <= 0) {
         [self finishWithCode:3]; // timeout
         return;
     }
@@ -212,11 +219,20 @@ static NSImage *customBrandLogo;
     self.timer = nil;
     [self.window orderOut:nil];
     rmmApprovalDecided(code);
+    if (approvalController == self) {
+        RMMApprovalController *old = approvalController;
+        approvalController = nil;
+        // Release after current AppKit event unwinds so sender/window stay valid.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [old release];
+        });
+    }
 }
 - (void)dealloc {
     [self.timer invalidate];
     self.window.delegate = nil;
     [_timer release];
+    [_deadline release];
     [_countdownLabel release];
     [_window release];
     [super dealloc];
@@ -225,7 +241,6 @@ static NSImage *customBrandLogo;
 
 static RMMChatController *chat;
 static NSWindow *sessionBannerWindow;
-static RMMApprovalController *approvalController;
 static NSAlert *permissionAlert;
 
 // TCC request functions can be called from any thread, but a LaunchAgent's
@@ -439,6 +454,11 @@ void rmmApprovalPrompt(const char *title, const char *message, const void *logoD
     NSData *pngCopy = (logoData && logoLen > 0) ? [[NSData alloc] initWithBytes:logoData length:(NSUInteger)logoLen] : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (approvalController) {
+            // Break NSTimer -> target retain cycle and dismiss any prior dialog before releasing.
+            [approvalController.timer invalidate];
+            approvalController.timer = nil;
+            [approvalController.window orderOut:nil];
+            approvalController.finished = YES;
             [approvalController release];
             approvalController = nil;
         }

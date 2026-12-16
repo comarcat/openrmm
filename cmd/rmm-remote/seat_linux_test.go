@@ -200,3 +200,43 @@ func TestLogindAccount(t *testing.T) {
 		})
 	}
 }
+
+func TestActiveGraphicalLogindSessionRejectsGreeterLockedAndTTY(t *testing.T) {
+	run := func(seat, session string) func(args ...string) ([]byte, error) {
+		return func(args ...string) ([]byte, error) {
+			if args[0] == "show-seat" {
+				return []byte(seat), nil
+			}
+			return []byte(session), nil
+		}
+	}
+	cases := []struct {
+		name, seat, session string
+		wantOK              bool
+		wantUID             uint32
+	}{
+		{"unlocked x11 user", "ActiveSession=2\n", "Name=alice\nClass=user\nType=x11\nState=active\nLockedHint=no\nUser=1000\nVTNr=2\n", true, 1000},
+		{"unlocked wayland user", "ActiveSession=3\n", "Name=bob\nClass=user\nType=wayland\nState=active\nLockedHint=no\nUser=1001\nVTNr=2\n", true, 1001},
+		{"greeter rejected", "ActiveSession=c1\n", "Name=gdm\nClass=greeter\nType=x11\nState=active\nLockedHint=no\nUser=126\nVTNr=1\n", false, 0},
+		{"locked session rejected", "ActiveSession=2\n", "Name=alice\nClass=user\nType=x11\nState=active\nLockedHint=yes\nUser=1000\nVTNr=2\n", false, 0},
+		{"tty session rejected", "ActiveSession=4\n", "Name=alice\nClass=user\nType=tty\nState=active\nLockedHint=no\nUser=1000\nVTNr=3\n", false, 0},
+		{"root session rejected", "ActiveSession=5\n", "Name=root\nClass=user\nType=x11\nState=active\nLockedHint=no\nUser=0\nVTNr=2\n", false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := activeGraphicalLogindSession(run(tc.seat, tc.session))
+			if ok != tc.wantOK || (ok && got.UID != tc.wantUID) {
+				t.Fatalf("got (%+v, %v), want ok=%v uid=%d", got, ok, tc.wantOK, tc.wantUID)
+			}
+		})
+	}
+}
+
+func TestSelectActivePrefersActiveVTOverInactiveXorg(t *testing.T) {
+	inactiveXorg := xServer{display: ":0", auth: "/x", vt: 1}
+	activeXwayland := xServer{display: ":1", auth: "/w", vt: 2, xwayland: true}
+	got, ok := selectActive([]xServer{inactiveXorg, activeXwayland}, 2)
+	if !ok || got.display != ":1" {
+		t.Fatalf("active VT 2 Xwayland should beat inactive VT 1 Xorg, got %+v", got)
+	}
+}

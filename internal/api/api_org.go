@@ -72,6 +72,17 @@ func (s *Server) deleteClient(w http.ResponseWriter, r *http.Request) {
 	if !s.requireScope(w, r, models.ScopeClient, id) {
 		return
 	}
+	if !hasPermission(r, models.PermDevicesRemoteApproval) {
+		lowers, err := s.store.WouldLowerRemoteApprovalOnDelete(r.Context(), models.ScopeClient, id)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if lowers {
+			writeErr(w, http.StatusForbidden, "deleting a client that disables required remote access approval requires "+models.PermDevicesRemoteApproval)
+			return
+		}
+	}
 	name, _ := s.store.ScopeName(r.Context(), models.ScopeClient, id)
 	if err := s.store.DeleteClient(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -185,10 +196,32 @@ func (s *Server) setDeviceSite(w http.ResponseWriter, r *http.Request) {
 	if in.SiteID != nil && *in.SiteID != "" && !s.requireScope(w, r, models.ScopeSite, *in.SiteID) {
 		return
 	}
+	if !hasPermission(r, models.PermDevicesRemoteApproval) {
+		lowers, err := s.store.WouldLowerRemoteApprovalOnMove(r.Context(), []string{agentID}, in.SiteID, nil)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if lowers {
+			writeErr(w, http.StatusForbidden, "moving or unfiling a device out of an approval-required scope requires "+models.PermDevicesRemoteApproval)
+			return
+		}
+	}
+	hostname := ""
+	if ag, err := s.store.GetAgent(r.Context(), agentID); err == nil && ag != nil {
+		hostname = ag.Hostname
+	}
 	if err := s.store.SetAgentSite(r.Context(), agentID, in.SiteID); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	detail := map[string]any{"hostname": hostname}
+	if in.SiteID != nil && *in.SiteID != "" {
+		detail["site_id"] = *in.SiteID
+	} else {
+		detail["site_id"] = ""
+	}
+	s.auditConfig(r, "device.move", agentID, detail)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

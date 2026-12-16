@@ -1442,6 +1442,9 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
   // null | { state: 'pending'|'denied'|'timeout'|'no_user'|'unsupported', remainingSec?, message? }
   const [approval, setApproval] = useState(null);
   const approvalTerminalRef = useRef(false);
+  const approvalPendingRef = useRef(false);
+  const approvalBlockedRef = useRef(false);
+  useEffect(() => { approvalBlockedRef.current = !!approval; }, [approval]);
   useEffect(() => {
     if (approval?.state !== 'pending') return;
     const timer = setInterval(() => {
@@ -1568,17 +1571,22 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         }
         else if (m.t === 'consent_pending') {
           const sec = Number(m.remaining_sec ?? m.timeout_sec ?? 600);
+          approvalPendingRef.current = true;
+          approvalBlockedRef.current = true;
           setStatus('awaiting_approval');
           setApproval({ state: 'pending', remainingSec: Math.max(0, Math.round(sec)), timeoutSec: Number(m.timeout_sec || 600) });
         }
         else if (m.t === 'consent_result') {
+          approvalPendingRef.current = false;
           if (m.decision === 'approved') {
             approvalTerminalRef.current = false;
+            approvalBlockedRef.current = false;
             setApproval(null);
             setStatus('streaming');
             try { wsRef.current?.send(JSON.stringify({ t: 'kf' })); } catch (e) {}
           } else {
             approvalTerminalRef.current = true;
+            approvalBlockedRef.current = true;
             const st = ['denied', 'timeout', 'no_user', 'unsupported'].includes(m.decision) ? m.decision : 'denied';
             setApproval({ state: st, message: m.text || '' });
             setStatus('closed');
@@ -1587,6 +1595,8 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         else if (m.t === 'hello') {
           setVer(m.v);
           setHostUser(m.user || '');
+          approvalPendingRef.current = false;
+          approvalBlockedRef.current = false;
           setApproval((cur) => cur?.state === 'pending' ? null : cur);
           setStatus((cur) => cur === 'awaiting_approval' ? 'streaming' : cur);
           setCad({ available: !!m.cad, reason: m.cad_error || (m.cad ? '' : t('viewer.updateModule')) });
@@ -1675,8 +1685,13 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
     // the now-active session (login screen included).
     let sessionId = null; // this tab's last session, taken back without asking after a drop
     let stopChatPoll = () => {};
+    let reconnectTimer = null;
+    const clearReconnect = () => { if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; } };
     const connect = async (replace) => {
+      clearReconnect();
       approvalTerminalRef.current = false;
+      approvalPendingRef.current = false;
+      approvalBlockedRef.current = false;
       setApproval(null);
       setConflict(null);
       setCad({ available: false, reason: t('viewer.waitingModule') });
@@ -1711,7 +1726,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         // "too_soon" is only the server spacing out reconnects: retry below.
         if (g && e.code && e.code !== 'too_soon') { if (!stopped) { setStatus('closed'); g.onEnd(e.code); } return; }
         if (e.code === 'remote_session_active') { if (!stopped) { setConflict('active'); setStatus('closed'); } return; }
-        if (!stopped && retries++ < 40) setTimeout(() => connect(), 3000);
+        if (!stopped && retries++ < 40) reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, 3000);
         else setStatus('closed');
         return;
       }
@@ -1744,6 +1759,10 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         }
         retries = 0;
         const awaiting = !!session.require_approval && !filesOnly && !g;
+        if (awaiting) {
+          approvalPendingRef.current = true;
+          approvalBlockedRef.current = true;
+        }
         setStatus(filesOnly ? 'connected' : (awaiting ? 'awaiting_approval' : 'streaming'));
         if (awaiting) setApproval((cur) => cur || { state: 'pending', remainingSec: 600, timeoutSec: 600 });
         setNotice(null);
@@ -1827,6 +1846,16 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         stopChatPoll();
         setEncrypted(false);
         setRoom(null);
+        if (approvalPendingRef.current) {
+          // Never auto-reconnect while waiting for end-user approval: doing so
+          // would re-broker sessions and spam repeated native prompts.
+          approvalPendingRef.current = false;
+          approvalTerminalRef.current = true;
+          approvalBlockedRef.current = true;
+          setApproval((cur) => cur?.state === 'pending' ? { state: 'denied', message: '' } : cur);
+          setStatus('closed');
+          return;
+        }
         if (ev.cryptoFailed) {
           setStatus('closed'); setNotice(t('viewer.encryptionFailed')); toast.error(t('viewer.encryptionFailed')); return;
         }
@@ -1837,7 +1866,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         // Codes from the relay (internal/remote/relay.go): the session is in
         // another tab. Reconnecting here would take it back from there.
         if (ev.code === 4409 || ev.code === 4410) { setConflict(ev.code === 4410 ? 'replaced' : 'active'); setStatus('closed'); return; }
-        if (retries++ < 40) { setStatus('reconnecting'); setTimeout(() => connect(), 2000); }
+        if (retries++ < 40) { setStatus('reconnecting'); reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, 2000); }
         else setStatus('closed');
       };
       ws.onmessage = onMsg;
@@ -1876,7 +1905,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
       releasedForPaste.clear();
     };
     const kd = (e) => {
-      if (typing()) return;
+      if (approvalBlockedRef.current || typing()) return;
       if (e.key === 'Escape' && document.fullscreenElement === viewerRef.current) { skipFullscreenEscapeUp = true; return; }
       // Not forwarded and, above all, not preventDefault()ed: that is what lets
       // the browser raise the paste event the clipboard text arrives on. The
@@ -1888,6 +1917,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
       send({ t: 'k', code, down: true });
     };
     const ku = (e) => {
+      if (approvalBlockedRef.current && !heldKeys.has(e.keyCode)) return;
       // A key may have gone down on the canvas just before focus moved to chat.
       // Still release that key remotely so the endpoint never keeps it held.
       if (typing() && !heldKeys.has(e.keyCode) && !releasedForPaste.has(e.keyCode)) return;
@@ -1907,7 +1937,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
     // endpoint's clipboard is never read back, because silently collecting what
     // somebody copied on their own machine is surveillance, not support.
     const onPaste = (e) => {
-      if (typing()) return;
+      if (approvalBlockedRef.current || typing()) return;
       const message = window.RemoteInput.clipMessage(e.clipboardData && e.clipboardData.getData('text/plain'));
       if (!message) return;
       e.preventDefault();
@@ -1930,6 +1960,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
     connect();
     return () => {
       stopped = true;
+      clearReconnect();
       stopChatPoll();
       releaseHeldKeys();
       if (wsRef.current) wsRef.current.close();
@@ -1950,7 +1981,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
 
   const sendChat = async () => {
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== 1 || ws.rotatingChat) return;
+    if (!ws || ws.readyState !== 1 || ws.rotatingChat || approval || (!filesOnly && status !== 'streaming')) return;
     const text = ws.encrypted ? RemoteChat.cleanText(draft) : draft.trim();
     if (!text) return;
     const room = roomRef.current;
@@ -2063,9 +2094,9 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
           {!filesOnly && <>
             {!isGuest && <>
             <Button variant="ghost" size="sm" icon="key" onClick={sendCtrlAltDelete} disabled={status !== 'streaming' || !shortcutAvailable} title={isMac ? (cad.available ? t('viewer.forceQuit') : t('viewer.retryAfterGrant', { reason: cad.reason })) : !cad.available ? cad.reason : isWin ? t('viewer.winSecurity') : t('viewer.linuxCad')}>{shortcutLabel}</Button>
-            {isWin && <Button variant={uac ? 'primary' : 'ghost'} size="sm" icon="shield" onClick={() => sendJSON({ t: 'uac', enable: !uac })} title={t('viewer.uacHint')}>UAC</Button>}
-            {canLock && <Button variant={locked ? 'primary' : 'ghost'} size="sm" icon="lock" onClick={() => sendJSON({ t: 'lockinput', enable: !locked })} title={t('viewer.lockHint')}>{locked ? t('viewer.locked') : t('viewer.lockInput')}</Button>}
-            {allowFiles && <Button variant="ghost" size="sm" icon="link" onClick={() => browse(rootPath)}>{t('viewer.files')}</Button>}
+            {isWin && <Button variant={uac ? 'primary' : 'ghost'} size="sm" icon="shield" disabled={status !== 'streaming' || !!approval} onClick={() => sendJSON({ t: 'uac', enable: !uac })} title={t('viewer.uacHint')}>UAC</Button>}
+            {canLock && <Button variant={locked ? 'primary' : 'ghost'} size="sm" icon="lock" disabled={status !== 'streaming' || !!approval} onClick={() => sendJSON({ t: 'lockinput', enable: !locked })} title={t('viewer.lockHint')}>{locked ? t('viewer.locked') : t('viewer.lockInput')}</Button>}
+            {allowFiles && <Button variant="ghost" size="sm" icon="link" disabled={status !== 'streaming' || !!approval} onClick={() => browse(rootPath)}>{t('viewer.files')}</Button>}
             </>}
             <Button variant={chatOpen ? 'primary' : 'ghost'} size="sm" icon="chat" onClick={() => setChatOpen((o) => !o)} title={t('viewer.chatToggle')}>{t('viewer.chat')}{unread ? ` (${unread})` : ''}</Button>
             {monitors.list.length > 1 && (

@@ -80,6 +80,7 @@ type SessionParams struct {
 	ChatTechName       string `json:"chat_tech_name,omitempty"`
 	ChatLogoPNG        string `json:"chat_logo_png,omitempty"`
 	ConsentResultPath  string `json:"consent_result_path,omitempty"`
+	ApprovalLockDir    string `json:"approval_lock_dir,omitempty"`
 }
 
 // Delegation binds an ephemeral session ECDH public key to a specific session,

@@ -36,7 +36,7 @@ type bannerLinux struct {
 }
 
 func newBannerLinux(display, authPath string) *bannerLinux {
-	conn, dnum, err := dialDisplay(display)
+	conn, dnum, err := dialDisplayVerified(display, allowedXServerUIDs()...)
 	if err != nil {
 		return nil
 	}

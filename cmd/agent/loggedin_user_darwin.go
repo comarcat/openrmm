@@ -17,3 +17,7 @@ func loggedInUser() string {
 	}
 	return u.Username
 }
+
+func interactiveApprovalUser() string {
+	return loggedInUser()
+}

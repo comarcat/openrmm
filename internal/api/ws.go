@@ -94,6 +94,9 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 				err = errors.New("agent was revoked during enrollment")
 			} else {
 				ch, err = s.attachAgentConnection(ctx, agentID, ip, reg.Version, conn)
+				if err == nil {
+					s.remote.SetAgentLogoSHA(agentID, reg.ChatLogoSHA256)
+				}
 			}
 			unlock()
 		}
@@ -102,6 +105,9 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		agentID, token, cancelCredentialRotationID, err = s.registerAgent(ctx, &reg, ip)
 		if err == nil {
 			ch, err = s.attachAgentConnection(ctx, agentID, ip, reg.Version, conn)
+			if err == nil {
+				s.remote.SetAgentLogoSHA(agentID, reg.ChatLogoSHA256)
+			}
 		}
 		unlock()
 	}
@@ -110,7 +116,6 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close()
 		return
 	}
-	s.remote.SetAgentLogoSHA(agentID, reg.ChatLogoSHA256)
 	if err := writeFrame(conn, protocol.MsgRegistered, protocol.RegisterResp{
 		AgentID:                    agentID,
 		AgentToken:                 token,
@@ -531,6 +536,13 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if metadata.Provider == "native" && !metadata.RequireApproval {
+			effective, _, apprErr := s.store.ResolveRemoteApproval(r.Context(), metadata.AgentID)
+			if apprErr != nil || effective {
+				http.Error(w, "remote access approval is now required for this device", http.StatusForbidden)
+				return
+			}
+		}
 		viewerSubject = identity.relayPrincipal
 	}
 	var sess *models.RemoteSession
@@ -562,7 +574,7 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 			User:            viewerSubject,
 			Kind:            sess.Provider,
 			E2E:             sess.E2E,
-			PendingApproval: sess.RequireApproval && guestShare == nil,
+			PendingApproval: sess.RequireApproval && guestShare == nil && sess.ConsentDecision != models.RemoteConsentApproved,
 			Since:           time.Now().UTC(),
 		}
 		leave := func() {}

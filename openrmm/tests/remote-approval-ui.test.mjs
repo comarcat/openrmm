@@ -135,4 +135,7 @@ test('RemoteViewer wires consent_pending, consent_result, consent_cancel, and ag
   assert.match(devicesSrc, /t: 'consent_cancel'/);
   assert.match(devicesSrc, /remote_approval_agent_update_required/);
   assert.match(devicesSrc, /approvalTerminalRef\.current/);
+  assert.match(devicesSrc, /if \(approvalPendingRef\.current\)/);
+  assert.match(devicesSrc, /if \(approvalBlockedRef\.current \|\| typing\(\)\) return;/);
+  assert.match(devicesSrc, /clearReconnect\(\)/);
 });

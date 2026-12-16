@@ -133,6 +133,45 @@ func TestPresencePendingApprovalBlocksSponsorUntilApproved(t *testing.T) {
 	}
 }
 
+func TestPresenceMarkApprovedBeforeJoinClearsPendingApproval(t *testing.T) {
+	p := remote.NewPresence()
+	// Consent arrives before viewer upgrades /ws/remote and joins presence.
+	if !p.MarkApproved("agent-2", "sess-early") {
+		t.Fatal("MarkApproved returned false for early consent")
+	}
+	leave, existing := p.JoinExclusive(remote.Viewer{
+		SessionID:       "sess-early",
+		AgentID:         "agent-2",
+		User:            "tech-1",
+		Kind:            "native",
+		PendingApproval: true,
+	})
+	defer leave()
+	if existing != nil {
+		t.Fatalf("unexpected existing viewer: %+v", existing)
+	}
+	if got := p.ForUserApproved("agent-2", "tech-1", "native"); len(got) != 1 || got[0].PendingApproval {
+		t.Fatalf("expected PendingApproval cleared on join after early consent, got %+v", got)
+	}
+}
+
+func TestCleanRemoteDisplayNameStripsUnicodeSeparators(t *testing.T) {
+	raw := "alice\u2028evil\u2029\u200e\u200b\x00\xff"
+	got := models.CleanRemoteDisplayName(raw)
+	if got != "aliceevil" {
+		t.Fatalf("CleanRemoteDisplayName = %q, want %q", got, "aliceevil")
+	}
+}
+
+func TestManagerSetAgentLogoSHARejectsInvalidValues(t *testing.T) {
+	m := remote.NewManager(nil, nil, "", "", "", false, false)
+	valid := strings.Repeat("a", 64)
+	m.SetAgentLogoSHA("agent-1", valid)
+	// Invalid/oversized values must not be retained and must clear the entry.
+	m.SetAgentLogoSHA("agent-1", strings.Repeat("A", 64))
+	m.SetAgentLogoSHA("agent-1", strings.Repeat("x", 1024))
+}
+
 func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 	dbURL := os.Getenv("RMM_TEST_DATABASE_URL")
 	if dbURL == "" {

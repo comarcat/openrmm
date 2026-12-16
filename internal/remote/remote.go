@@ -153,8 +153,22 @@ func (m *Manager) SetE2EPolicy(policy string) {
 	m.e2ePolicy = policy
 }
 
+func validLowerHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 // SetAgentLogoSHA records the custom remote chat logo hash last reported cached
 // by a connected agent so brokerRelay can omit ChatLogoPNG when already cached.
+// Only strictly valid 64-char lowercase hex SHA-256 digests are retained.
 func (m *Manager) SetAgentLogoSHA(agentID, sha string) {
 	if m == nil || agentID == "" {
 		return
@@ -163,7 +177,7 @@ func (m *Manager) SetAgentLogoSHA(agentID, sha string) {
 	if m.agentLogoSHA == nil {
 		m.agentLogoSHA = map[string]string{}
 	}
-	if sha == "" {
+	if !validLowerHexSHA256(sha) {
 		delete(m.agentLogoSHA, agentID)
 	} else {
 		m.agentLogoSHA[agentID] = sha

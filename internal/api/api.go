@@ -1594,6 +1594,10 @@ func (s *Server) startRemote(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if agent.EffectiveRemoteApproval && (in.Provider == "meshcentral" || in.Provider == "rustdesk") {
+		writeCodedErr(w, http.StatusConflict, "remote_approval_native_only", "remote access approval is required for this device and is only enforced by the native remote desktop provider")
+		return
+	}
 	if in.Provider == "native" {
 		if agent.EffectiveRemoteApproval && !models.AgentVersionAtLeast(agent.Version, models.MinAgentVersionRemoteApproval) {
 			writeCodedErr(w, http.StatusConflict, "remote_approval_agent_update_required", remote.ErrAgentRemoteApprovalRequired.Error())
@@ -1611,7 +1615,7 @@ func (s *Server) startRemote(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, v := range live {
-			s.endReplacedSession(r.Context(), v, principal)
+			s.endReplacedSession(r.Context(), v, principal, agent.EffectiveRemoteApproval)
 		}
 	}
 	opts := remote.StartOptions{
@@ -1698,9 +1702,15 @@ func (s *Server) principalMeshCentralUser(ctx context.Context, principal string)
 
 // endReplacedSession closes an operator's earlier desktop session on an
 // endpoint so a new one can take its place. The old tab is told it was moved,
-// which stops it from reconnecting and taking the session back.
-func (s *Server) endReplacedSession(ctx context.Context, v remote.Viewer, principal string) {
+// which stops it from reconnecting and taking the session back. When the
+// replacement session requires end-user approval, any live guests sponsored by
+// the replaced session are disconnected immediately so they cannot remain on
+// the endpoint without an approved sponsor.
+func (s *Server) endReplacedSession(ctx context.Context, v remote.Viewer, principal string, evictGuests bool) {
 	s.presence.Remove(v.AgentID, v.SessionID)
+	if evictGuests {
+		s.sponsorLeft(v.AgentID, principal)
+	}
 	s.relay.CloseSession(v.SessionID, remote.CloseSessionReplaced, "remote_session_replaced")
 	_ = s.store.SetRemoteSessionStatus(ctx, v.SessionID, "ended")
 	detail, _ := json.Marshal(map[string]string{"session": v.SessionID, "agent": v.AgentID})

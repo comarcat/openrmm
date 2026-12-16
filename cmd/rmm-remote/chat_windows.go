@@ -195,8 +195,9 @@ const (
 // (title bar and taskbar use different ones). 0 — no icon in this build —
 // leaves Windows' default, as before.
 func appIcon(hInst uintptr, metric uintptr) uintptr {
+	const lrShared = 0x8000
 	size, _, _ := procGetSystemMetrics.Call(metric)
-	h, _, _ := procLoadImage.Call(hInst, appIconID, imageIcon, size, size, 0)
+	h, _, _ := procLoadImage.Call(hInst, appIconID, imageIcon, size, size, lrShared)
 	return h
 }
 
@@ -204,8 +205,7 @@ func (cw *chatWindow) create(title string) {
 	hInst, _, _ := procGetModuleH.Call(0)
 	bgBrush, _, _ = procCreateSolidBrush.Call(clrWinBg)
 	ctlBrush, _, _ = procCreateSolidBrush.Call(clrCtlBg)
-	hIcon := appIcon(hInst, smCxIcon)
-	hIconSm := appIcon(hInst, smCxSmIcon)
+	var hIcon, hIconSm uintptr
 	if cw.logoImg != nil {
 		if ic := createIconFromNRGBA(cw.logoImg, 32); ic != 0 {
 			cw.customI = ic
@@ -216,8 +216,15 @@ func (cw *chatWindow) create(title string) {
 			hIconSm = icSm
 		}
 		cw.logoBmp = createBlendedDIB(cw.logoImg, 24, 24, clrWinBg)
-	} else {
-		cw.fallbackI = hIcon
+	}
+	if hIcon == 0 {
+		hIcon = appIcon(hInst, smCxIcon)
+		if cw.logoBmp == 0 {
+			cw.fallbackI = hIcon
+		}
+	}
+	if hIconSm == 0 {
+		hIconSm = appIcon(hInst, smCxSmIcon)
 	}
 	className := u16("RMMChatWindow")
 	wc := wndClassExW{
@@ -353,15 +360,14 @@ func (cw *chatWindow) flushMessages() {
 	cw.mu.Unlock()
 	for _, line := range lines {
 		color := uint32(clrText)
-		if strings.HasPrefix(line, "Tech: ") {
+		switch {
+		case strings.HasPrefix(line, "Tech: "):
 			color = 0x00FFB5D8
 			line = cw.techLabel + ": " + strings.TrimPrefix(line, "Tech: ")
-		}
-		if strings.HasPrefix(line, "You: ") {
+		case strings.HasPrefix(line, "You: "):
 			color = 0x00B5E8A4
 			line = cw.self + ": " + strings.TrimPrefix(line, "You: ")
-		}
-		if strings.HasPrefix(line, chatGuestPrefix) {
+		case strings.HasPrefix(line, chatGuestPrefix):
 			color = 0x006BC2F5 // amber: a guest, neither the technician nor the person here
 			line = strings.TrimPrefix(line, chatGuestPrefix)
 		}

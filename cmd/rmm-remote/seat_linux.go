@@ -29,10 +29,22 @@ import (
 
 type xServer struct {
 	pid      int
+	uid      uint32
 	display  string
 	auth     string
 	vt       int
 	xwayland bool
+}
+
+type linuxGraphicalSession struct {
+	ID         string
+	Name       string
+	UID        uint32
+	VT         int
+	Class      string
+	Type       string
+	State      string
+	LockedHint bool
 }
 
 // readActiveVT returns the active virtual-terminal number, or -1 if unknown.
@@ -91,8 +103,10 @@ func allDigits(s string) bool {
 	return true
 }
 
-// selectActive picks the X server bound to the active VT, preferring a real
-// Xorg over Xwayland. Falls back to the first real Xorg, then anything.
+// selectActive picks the X server bound to the active VT (preferring real Xorg
+// over Xwayland on that VT, and never picking an inactive Xorg on a different VT
+// ahead of an active-VT Xwayland). When activeVT is unknown (<0), prefers Xorg
+// over Xwayland.
 func selectActive(cands []xServer, activeVT int) (xServer, bool) {
 	if len(cands) == 0 {
 		return xServer{}, false
@@ -103,17 +117,15 @@ func selectActive(cands []xServer, activeVT int) (xServer, bool) {
 				return c, true
 			}
 		}
-	}
-	for _, c := range cands {
-		if !c.xwayland {
-			return c, true
-		}
-	}
-	if activeVT >= 0 {
 		for _, c := range cands {
 			if c.vt == activeVT {
 				return c, true
 			}
+		}
+	}
+	for _, c := range cands {
+		if !c.xwayland {
+			return c, true
 		}
 	}
 	return cands[0], true
@@ -209,17 +221,122 @@ func authAccount(path string) string {
 	return accountName(u.Username)
 }
 
-func findActiveX() (display, auth string, ok bool) {
+// activeGraphicalLogindSession inspects seat0's active logind session and
+// returns it only when it is an active, unlocked graphical user session
+// (never a display-manager greeter, locked screen, or SSH/TTY session).
+func activeGraphicalLogindSession(loginctl func(args ...string) ([]byte, error)) (linuxGraphicalSession, bool) {
+	out, err := loginctl("show-seat", "seat0", "--property=ActiveSession")
+	if err != nil {
+		return linuxGraphicalSession{}, false
+	}
+	id := loginctlProperties(out)["ActiveSession"]
+	if id == "" || strings.ContainsAny(id, "/ \t") {
+		return linuxGraphicalSession{}, false
+	}
+	out, err = loginctl("show-session", id,
+		"--property=Name", "--property=Class", "--property=Type",
+		"--property=State", "--property=LockedHint", "--property=User", "--property=VTNr")
+	if err != nil {
+		return linuxGraphicalSession{}, false
+	}
+	props := loginctlProperties(out)
+	if props["Class"] != "user" || props["State"] != "active" || props["LockedHint"] == "yes" {
+		return linuxGraphicalSession{}, false
+	}
+	if props["Type"] != "x11" && props["Type"] != "wayland" {
+		return linuxGraphicalSession{}, false
+	}
+	uid, err := strconv.ParseUint(props["User"], 10, 32)
+	if err != nil || uid == 0 {
+		return linuxGraphicalSession{}, false
+	}
+	vt := -1
+	if v, err := strconv.Atoi(props["VTNr"]); err == nil && v > 0 {
+		vt = v
+	}
+	return linuxGraphicalSession{
+		ID:         id,
+		Name:       props["Name"],
+		UID:        uint32(uid),
+		VT:         vt,
+		Class:      props["Class"],
+		Type:       props["Type"],
+		State:      props["State"],
+		LockedHint: props["LockedHint"] == "yes",
+	}, true
+}
+
+// activeSeatUID returns the UID of seat0's active logind session (including
+// greeters for ordinary seat-following, or user sessions), or (0, false) if
+// logind cannot answer.
+func activeSeatUID(loginctl func(args ...string) ([]byte, error)) (uint32, bool) {
+	out, err := loginctl("show-seat", "seat0", "--property=ActiveSession")
+	if err != nil {
+		return 0, false
+	}
+	id := loginctlProperties(out)["ActiveSession"]
+	if id == "" || strings.ContainsAny(id, "/ \t") {
+		return 0, false
+	}
+	out, err = loginctl("show-session", id, "--property=User")
+	if err != nil {
+		return 0, false
+	}
+	uid, err := strconv.ParseUint(loginctlProperties(out)["User"], 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	return uint32(uid), true
+}
+
+func allowedXServerUIDs() []uint32 {
+	uids := []uint32{0}
+	if euid := uint32(os.Geteuid()); euid != 0 {
+		uids = append(uids, euid)
+	}
+	if uid, ok := activeSeatUID(runLoginctl); ok && uid != 0 {
+		uids = append(uids, uid)
+	}
+	return uids
+}
+
+func uidAllowed(uid uint32, allowed []uint32) bool {
+	for _, a := range allowed {
+		if uid == a {
+			return true
+		}
+	}
+	return false
+}
+
+func procUID(pidDir string) (uint32, bool) {
+	fi, err := os.Stat(pidDir)
+	if err != nil {
+		return 0, false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return st.Uid, true
+}
+
+func scanTrustedXServers(allowedUIDs []uint32) []xServer {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return "", "", false
+		return nil
 	}
 	var cands []xServer
 	for _, e := range entries {
 		if !allDigits(e.Name()) {
 			continue
 		}
-		comm, err := os.ReadFile("/proc/" + e.Name() + "/comm")
+		pdir := "/proc/" + e.Name()
+		uid, ok := procUID(pdir)
+		if !ok || !uidAllowed(uid, allowedUIDs) {
+			continue
+		}
+		comm, err := os.ReadFile(pdir + "/comm")
 		if err != nil {
 			continue
 		}
@@ -227,19 +344,20 @@ func findActiveX() (display, auth string, ok bool) {
 		if name != "Xorg" && name != "X" && name != "Xwayland" {
 			continue
 		}
-		cmdline, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
+		cmdline, err := os.ReadFile(pdir + "/cmdline")
 		if err != nil || len(bytes.TrimRight(cmdline, "\x00")) == 0 {
 			continue
 		}
 		if s, ok := parseXCmdline(name, cmdline); ok {
 			s.pid, _ = strconv.Atoi(e.Name())
+			s.uid = uid
 			cands = append(cands, s)
 		}
 	}
-	pick, ok := selectActive(cands, readActiveVT())
-	if !ok {
-		return "", "", false
-	}
+	return cands
+}
+
+func resolveXDisplay(pick xServer) xServer {
 	// Resolve the display when it wasn't on the command line (GDM -displayfd):
 	// look at which /tmp/.X11-unix/Xn socket the server process actually holds.
 	if pick.display == "" {
@@ -249,6 +367,37 @@ func findActiveX() (display, auth string, ok bool) {
 			pick.display = ":0" // last-resort default
 		}
 	}
+	return pick
+}
+
+// findActiveXForApproval locates the X server belonging to the currently active,
+// unlocked graphical user session on seat0. Fails closed on greeters, locked
+// screens, SSH-only logins, or rogue user-owned X processes.
+func findActiveXForApproval() (display, auth string, sess linuxGraphicalSession, ok bool) {
+	sess, ok = activeGraphicalLogindSession(runLoginctl)
+	if !ok {
+		return "", "", linuxGraphicalSession{}, false
+	}
+	cands := scanTrustedXServers([]uint32{0, sess.UID})
+	vt := sess.VT
+	if vt < 0 {
+		vt = readActiveVT()
+	}
+	pick, found := selectActive(cands, vt)
+	if !found {
+		return "", "", linuxGraphicalSession{}, false
+	}
+	pick = resolveXDisplay(pick)
+	return pick.display, pick.auth, sess, true
+}
+
+func findActiveX() (display, auth string, ok bool) {
+	cands := scanTrustedXServers(allowedXServerUIDs())
+	pick, ok := selectActive(cands, readActiveVT())
+	if !ok {
+		return "", "", false
+	}
+	pick = resolveXDisplay(pick)
 	if pick.xwayland {
 		log.Printf("rmm-remote: WARNING active X is Xwayland (%s) — a Wayland session can't be captured via X11; the screen will be black. Use an Xorg session/greeter.", pick.display)
 	}

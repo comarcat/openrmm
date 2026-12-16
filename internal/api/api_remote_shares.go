@@ -278,7 +278,7 @@ func (s *Server) endGuest(shareID string, code int, reason string) {
 // stay accepted: the guest's page waits, and reconnects when the technician
 // is back, until the invitation expires.
 func (s *Server) sponsorLeft(agentID, sponsor string) {
-	if len(s.presence.ForUser(agentID, sponsor, "native")) > 0 {
+	if len(s.presence.ForUserApproved(agentID, sponsor, "native")) > 0 {
 		return
 	}
 	for _, shareID := range s.guests.sponsoredBy(agentID, sponsor) {
@@ -318,6 +318,10 @@ func (s *Server) sweepGuests(ctx context.Context) {
 		}
 		if s.sponsorStillAllowed(ctx, sh) != nil || !s.guestAccessEnabled(ctx) {
 			s.endGuest(shareID, remote.CloseGuestEnded, "guest_sponsor_revoked")
+			continue
+		}
+		if !s.sponsorOnDevice(sh.AgentID, sh.CreatedBy) {
+			s.endGuest(shareID, remote.CloseGuestSponsorLeft, "guest_sponsor_left")
 		}
 	}
 }

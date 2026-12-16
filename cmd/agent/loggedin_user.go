@@ -72,8 +72,8 @@ func utmpSessionUser(users []host.UserStat) string {
 
 // logindSession is one session systemd-logind reports (loginctl show-session).
 type logindSession struct {
-	ID, Name, Class, State, Seat string
-	Remote, Active               bool
+	ID, Name, Class, State, Seat, Type string
+	Remote, Active, LockedHint         bool
 }
 
 // loginctlSessionIDs reads the session ids from `loginctl list-sessions
@@ -141,10 +141,63 @@ func parseLoginctlShow(out string) []logindSession {
 			cur.Remote = value == "yes"
 		case "Active":
 			cur.Active = value == "yes"
+		case "Type":
+			cur.Type = value
+		case "LockedHint":
+			cur.LockedHint = value == "yes"
 		}
 	}
 	flush()
 	return sessions
+}
+
+// logindGraphicalApprovalUser returns the username only when a real user is
+// actively logged into an unlocked local graphical (X11 or Wayland) seat —
+// never an SSH login, an inactive VT, a locked screen, or a login greeter.
+func logindGraphicalApprovalUser(sessions []logindSession) string {
+	for _, s := range sessions {
+		name := strings.TrimSpace(s.Name)
+		if name == "" || s.Remote || s.Seat == "" || !s.Active || s.LockedHint {
+			continue
+		}
+		if !strings.HasPrefix(s.Class, "user") || s.State != "active" {
+			continue
+		}
+		if s.Type == "x11" || s.Type == "wayland" {
+			return name
+		}
+	}
+	return ""
+}
+
+// windowsConsoleUser returns the user logged into the active physical console
+// session specifically (matching spawn_windows.go's WTSGetActiveConsoleSessionId).
+// Detached or RDP-only sessions return "" so approval-gated sessions fail closed
+// immediately rather than displaying an unseen prompt on session console.
+func windowsConsoleUser(sessions []winSession, consoleID uint32) string {
+	for _, s := range sessions {
+		if s.ID == consoleID {
+			if name := qualifiedUser(s.Domain, s.User); name != "" {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// utmpGraphicalApprovalUser returns a local graphical display user from utmp
+// when systemd-logind is unavailable, never accepting SSH or TTY-only sessions.
+func utmpGraphicalApprovalUser(users []host.UserStat) string {
+	for _, u := range users {
+		name := strings.TrimSpace(u.User)
+		if name == "" || name == "LOGIN" || name == "reboot" {
+			continue
+		}
+		if strings.HasPrefix(u.Host, ":") {
+			return name
+		}
+	}
+	return ""
 }
 
 // logindSessionUser picks, as utmpSessionUser does, someone at the machine

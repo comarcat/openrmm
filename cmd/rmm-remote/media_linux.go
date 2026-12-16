@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"sync/atomic"
 	"time"
@@ -24,6 +25,7 @@ import (
 func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 	allowFiles := opts.allowFiles
 	clipMirror := &clipboardMirror{}
+	approvalGuard := newApprovalLockGuard(opts.approvalLockDir)
 	type omsg struct {
 		mt int
 		b  []byte
@@ -200,7 +202,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 					clipMirror.remember(cm.Text)
 					if err := setClipboard(cm.Text); err != nil {
 						log.Printf("rmm-remote: clipboard: %v", err)
-					} else if cm.Paste {
+					} else if cm.Paste && !approvalGuard.pending() {
 						// Sent as ordinary key events so the paste travels
 						// through whichever backend is injecting input —
 						// uinput or XTEST — instead of a second code path.
@@ -222,6 +224,9 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 					monReq.Store(true)
 				}
 			case "cad":
+				if approvalGuard.pending() {
+					continue
+				}
 				select {
 				case inputCh <- data:
 					// Dispatched, not confirmed: what the chord does is the
@@ -236,6 +241,9 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 					return
 				}
 			case "m", "b", "w", "k":
+				if approvalGuard.pending() {
+					continue
+				}
 				select {
 				case inputCh <- data:
 				default: // drop under backpressure (mouse-move spam)
@@ -244,6 +252,9 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 				kfReq.Store(true)
 				pace.markActivity() // viewer (re)connected — resume the active rate
 			case "lockinput":
+				if approvalGuard.pending() {
+					continue
+				}
 				var lm struct {
 					Enable bool `json:"enable"`
 				}
@@ -345,16 +356,36 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			}
 		}
 
+		approvedSess, hasApprovedSess := linuxGraphicalSession{}, false
+		if opts.requireApproval {
+			approvedSess, hasApprovedSess = getApprovedLinuxSession()
+		}
+
 		// reattach connects to the active X server when it differs from the
 		// current one (or when we have none); a no-op while the session is stable.
-		reattach := func() {
+		// For approval-gated sessions, verifies the active graphical user session
+		// still matches the user who granted consent, terminating the session on
+		// logout or user switch so another user is never observed without consent.
+		reattach := func() bool {
+			if hasApprovedSess {
+				curSess, ok := activeGraphicalLogindSession(runLoginctl)
+				if !ok || curSess.ID != approvedSess.ID || curSess.UID != approvedSess.UID {
+					log.Printf("rmm-remote: approved user session ended or switched (was %s/uid=%d); terminating session", approvedSess.ID, approvedSess.UID)
+					sendNotice("The approved user session ended.")
+					select {
+					case errc <- errors.New("approved user session ended"):
+					default:
+					}
+					return false
+				}
+			}
 			disp, auth, ok := findActiveX()
 			key := ""
 			if ok {
 				key = disp + "\x00" + auth
 			}
 			if x != nil && key == curKey {
-				return
+				return true
 			}
 			if x != nil {
 				x.close()
@@ -362,13 +393,13 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			}
 			curKey = key
 			if !ok {
-				return
+				return true
 			}
 			nx, err := newX11At(disp, auth)
 			if err != nil {
 				log.Printf("rmm-remote: x11 attach %s (auth=%s): %v", disp, auth, err)
 				curKey = "" // retry next eval
-				return
+				return true
 			}
 			x = nx
 			x.setRegion(monSel.Load())
@@ -395,6 +426,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			if opts.chat {
 				chat = newChatWindowLinux(disp, auth, chatOpts, sendChat)
 			}
+			return true
 		}
 
 		ticker := time.NewTicker(pace.active)
@@ -439,7 +471,9 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 				// Re-evaluate the active session ~1×/s, or immediately if detached.
 				if x == nil || time.Since(lastEval) > time.Second {
 					lastEval = time.Now()
-					reattach()
+					if !reattach() {
+						return
+					}
 				}
 				if x == nil {
 					continue

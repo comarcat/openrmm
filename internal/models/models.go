@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Agent status values.
@@ -90,14 +91,15 @@ func ValidRemoteConsentDecision(decision string) bool {
 }
 
 // CleanRemoteDisplayName normalizes a technician or requester name for display
-// in native endpoint prompts and chat windows: single line, no control
-// characters, trimmed, and bounded to 60 runes.
+// in native endpoint prompts and chat windows: valid UTF-8, single line, no
+// control/formatting/line-separator characters, trimmed, and bounded to 60 runes.
 func CleanRemoteDisplayName(s string) string {
+	s = strings.ToValidUTF8(s, "")
 	var b strings.Builder
 	lastSpace := false
 	n := 0
 	for _, r := range strings.TrimSpace(s) {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == '\u202e' || r == '\u202d' || r == '\u202a' || r == '\u202b' || r == '\u202c' || r == '\u2066' || r == '\u2067' || r == '\u2068' || r == '\u2069' {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			continue
 		}
 		if r == ' ' || r == '\u00a0' {
@@ -484,6 +486,8 @@ type RemoteSession struct {
 	// RequireApproval reports whether the endpoint must obtain end-user
 	// approval before starting screen capture or input injection.
 	RequireApproval bool `json:"require_approval,omitempty"`
+	// ConsentDecision records the one-shot endpoint consent outcome once decided.
+	ConsentDecision string `json:"consent_decision,omitempty"`
 	// MatchedBy says how an external provider finds the device: "node" (a
 	// linked id) or "hostname" (a name another computer could share). It is
 	// recorded in the remote.start audit entry and not stored with the session.

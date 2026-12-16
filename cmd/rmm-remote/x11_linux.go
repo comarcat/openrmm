@@ -198,10 +198,52 @@ func newX11() (*x11, error) {
 	return connectX11(conn, name, data)
 }
 
+// dialDisplayVerified opens a local Unix X11 socket and verifies via
+// SO_PEERCRED that the listening server belongs to one of allowedUIDs before
+// any Xauthority cookie is transmitted. Refuses TCP displays for trusted paths.
+func dialDisplayVerified(disp string, allowedUIDs ...uint32) (net.Conn, int, error) {
+	conn, n, err := dialDisplay(disp)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := verifyXServerPeerUID(conn, allowedUIDs); err != nil {
+		_ = conn.Close()
+		return nil, 0, err
+	}
+	return conn, n, nil
+}
+
+func verifyXServerPeerUID(conn net.Conn, allowedUIDs []uint32) error {
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		return fmt.Errorf("refusing non-local X11 display transport")
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("x11 peer credential lookup: %w", err)
+	}
+	var cred *unix.Ucred
+	var credErr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, credErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	}); err != nil {
+		return fmt.Errorf("x11 peer credential control: %w", err)
+	}
+	if credErr != nil || cred == nil {
+		return fmt.Errorf("x11 SO_PEERCRED failed: %v", credErr)
+	}
+	for _, allowed := range allowedUIDs {
+		if cred.Uid == allowed {
+			return nil
+		}
+	}
+	return fmt.Errorf("refusing X11 server owned by unexpected uid %d", cred.Uid)
+}
+
 // newX11At connects to an explicit display using a specific Xauthority file —
 // used by seat-following to attach to the active session or the DM greeter.
 func newX11At(display, authPath string) (*x11, error) {
-	conn, dnum, err := dialDisplay(display)
+	conn, dnum, err := dialDisplayVerified(display, allowedXServerUIDs()...)
 	if err != nil {
 		return nil, err
 	}

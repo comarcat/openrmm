@@ -122,13 +122,62 @@ func putImageNRGBA(win, gc uint32, depth byte, x, y int, img *image.NRGBA, bgRGB
 	return req
 }
 
+// netWMIconScaled builds a _NET_WM_ICON CARDINAL[] payload scaled to at most
+// 48x48 pixels so the resulting ChangeProperty request stays under 2,312 4-byte
+// units (well within the X11 core protocol minimum max-request-length of 4,096).
+func netWMIconScaled(img *image.NRGBA) []uint32 {
+	if img == nil {
+		return nil
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	if w > 48 || h > 48 {
+		dstW, dstH := 48, 48
+		if w >= h {
+			dstH = max(1, h*48/w)
+		} else {
+			dstW = max(1, w*48/h)
+		}
+		img = scaleNRGBA(img, dstW, dstH)
+		if img == nil {
+			return nil
+		}
+		b = img.Bounds()
+		w, h = b.Dx(), b.Dy()
+	}
+	out := make([]uint32, 0, 2+w*h)
+	out = append(out, uint32(w), uint32(h))
+	for i := 0; i < w*h; i++ {
+		r := uint32(img.Pix[i*4+0])
+		g := uint32(img.Pix[i*4+1])
+		bl := uint32(img.Pix[i*4+2])
+		a := uint32(img.Pix[i*4+3])
+		out = append(out, a<<24|r<<16|g<<8|bl)
+	}
+	return out
+}
+
 // changePropCardinals replaces a window property with a CARDINAL[] value.
 func changePropCardinals(win, prop uint32, vals []uint32) []byte {
+	return changePropCardinalsBounded(win, prop, vals, 0)
+}
+
+// changePropCardinalsBounded builds a ChangeProperty CARDINAL[] request when it
+// fits within both X11's uint16 length field (65535 units) and the server's
+// advertised maxReqLen (when > 0). Returns nil if the payload would exceed limits.
+func changePropCardinalsBounded(win, prop uint32, vals []uint32, maxReqLen int) []byte {
 	body := 24 + 4*len(vals)
+	units := body / 4
+	if units > 65535 || (maxReqLen > 0 && units > maxReqLen) {
+		return nil
+	}
 	req := make([]byte, body)
 	req[0] = opChangeProperty
 	req[1] = 0 // Replace
-	le.PutUint16(req[2:], uint16(body/4))
+	le.PutUint16(req[2:], uint16(units))
 	le.PutUint32(req[4:], win)
 	le.PutUint32(req[8:], prop)
 	le.PutUint32(req[12:], xaCardinal)

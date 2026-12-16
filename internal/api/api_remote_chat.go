@@ -72,7 +72,7 @@ func (s *Server) technicianRemoteChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	viewer, live := s.presence.Session(agentID, in.Session)
-	if !live || !viewer.E2E || viewer.Kind != "native" || viewer.User != principal {
+	if !live || !viewer.E2E || viewer.Kind != "native" || viewer.User != principal || viewer.PendingApproval {
 		writeErr(w, http.StatusForbidden, "an active encrypted desktop session is required")
 		return
 	}
@@ -99,7 +99,7 @@ func (s *Server) guestRemoteChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "an active encrypted guest session is required")
 		return
 	}
-	present := s.presence.ForUser(share.AgentID, share.CreatedBy, "native")
+	present := s.presence.ForUserApproved(share.AgentID, share.CreatedBy, "native")
 	if len(present) != 1 || !present[0].E2E || share.ChatKeyID != in.Kid {
 		writeCodedErr(w, http.StatusConflict, "chat_room_changed", "the encrypted chat room changed")
 		return

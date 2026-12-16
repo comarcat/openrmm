@@ -5,6 +5,7 @@ import (
 	"image"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,6 +53,8 @@ type gatedWSConn struct {
 	frames     chan wsFrame
 	cancel     chan struct{}
 	cancelOnce sync.Once
+	closed     chan struct{}
+	closeOnce  sync.Once
 }
 
 func newGatedWSConn(inner e2e.WSConn) *gatedWSConn {
@@ -59,6 +62,7 @@ func newGatedWSConn(inner e2e.WSConn) *gatedWSConn {
 		inner:  inner,
 		frames: make(chan wsFrame, 64),
 		cancel: make(chan struct{}),
+		closed: make(chan struct{}),
 	}
 	go g.readLoop()
 	return g
@@ -77,7 +81,10 @@ func (g *gatedWSConn) readLoop() {
 		mt, b, err := g.inner.ReadMessage()
 		if err != nil {
 			g.signalCancel()
-			g.frames <- wsFrame{err: err}
+			select {
+			case g.frames <- wsFrame{err: err}:
+			case <-g.closed:
+			}
 			return
 		}
 		if !g.forwarding.Load() {
@@ -93,13 +100,21 @@ func (g *gatedWSConn) readLoop() {
 			}
 			continue
 		}
-		g.frames <- wsFrame{mt: mt, b: b}
+		select {
+		case g.frames <- wsFrame{mt: mt, b: b}:
+		case <-g.closed:
+			return
+		}
 	}
 }
 
 func (g *gatedWSConn) ReadMessage() (int, []byte, error) {
-	f := <-g.frames
-	return f.mt, f.b, f.err
+	select {
+	case f := <-g.frames:
+		return f.mt, f.b, f.err
+	case <-g.closed:
+		return 0, nil, os.ErrClosed
+	}
 }
 
 func (g *gatedWSConn) WriteMessage(mt int, data []byte) error {
@@ -109,6 +124,8 @@ func (g *gatedWSConn) WriteMessage(mt int, data []byte) error {
 }
 
 func (g *gatedWSConn) Close() error {
+	g.closeOnce.Do(func() { close(g.closed) })
+	g.signalCancel()
 	return g.inner.Close()
 }
 
@@ -193,13 +210,15 @@ func awaitEndUserApproval(conn e2e.WSConn, opts sessionOptions) (e2e.WSConn, boo
 	case models.RemoteConsentApproved:
 		log.Printf("rmm-remote: end user approved remote access")
 		writeConsentResultFile(opts.consentResultPath, models.RemoteConsentApproved)
+		// Enable forwarding before notifying the viewer so an immediate
+		// post-approval keyframe request or control message is never dropped.
+		gated.enableForwarding()
 		if err := gated.writeJSON(map[string]any{
 			"t":        "consent_result",
 			"decision": models.RemoteConsentApproved,
 		}); err != nil {
 			return nil, false, err
 		}
-		gated.enableForwarding()
 		return gated, true, nil
 
 	case models.RemoteConsentTimeout:
@@ -241,7 +260,7 @@ func writeConsentResultFile(path, decision string) {
 		return
 	}
 	payload = append(payload, '\n')
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := openConsentWriteNoFollow(path)
 	if err != nil {
 		log.Printf("rmm-remote: write consent result: %v", err)
 		return
@@ -249,4 +268,55 @@ func writeConsentResultFile(path, decision string) {
 	_, _ = f.Write(payload)
 	_ = f.Sync()
 	_ = f.Close()
+}
+
+// approvalLockGuard checks whether rmm-agent currently has an active pending
+// end-user approval marker in lockDir. Every running desktop sidecar consults
+// this guard before injecting mouse, keyboard, or paste events so another
+// technician or controlling guest cannot click "Allow" on a pending prompt.
+type approvalLockGuard struct {
+	dir     string
+	mu      sync.Mutex
+	checked time.Time
+	active  bool
+}
+
+func newApprovalLockGuard(dir string) *approvalLockGuard {
+	return &approvalLockGuard{dir: dir}
+}
+
+func (g *approvalLockGuard) pending() bool {
+	if g == nil || g.dir == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	if now.Sub(g.checked) < 100*time.Millisecond {
+		return g.active
+	}
+	g.checked = now
+	g.active = hasPendingApprovalMarker(g.dir, now)
+	return g.active
+}
+
+func hasPendingApprovalMarker(dir string, now time.Time) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	cutoff := now.Add(-15 * time.Minute)
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "approval-pending-") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if !info.ModTime().Before(cutoff) {
+			return true
+		}
+	}
+	return false
 }

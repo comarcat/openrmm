@@ -21,9 +21,9 @@ const (
 	// MaxRemoteLogoUploadBytes caps the raw uploaded image file size (512 KiB).
 	MaxRemoteLogoUploadBytes = 512 << 10
 	// MaxRemoteLogoInputDim caps width/height before pixel allocation (decompression-bomb defense).
-	MaxRemoteLogoInputDim = 4096
-	// MaxRemoteLogoInputPixels caps total decoded pixel count (16 MP).
-	MaxRemoteLogoInputPixels = 16 * 1024 * 1024
+	MaxRemoteLogoInputDim = 2048
+	// MaxRemoteLogoInputPixels caps total decoded pixel count (4 MP).
+	MaxRemoteLogoInputPixels = 4 * 1024 * 1024
 	// RemoteLogoTargetDim is the maximum width/height of the normalized PNG stored and sent to endpoints.
 	RemoteLogoTargetDim = 64
 	// MaxRemoteLogoOutputBytes caps the normalized PNG payload size (32 KiB).
@@ -34,7 +34,7 @@ var (
 	ErrRemoteLogoEmpty             = errors.New("logo image is empty")
 	ErrRemoteLogoTooLarge          = errors.New("logo image exceeds the 512 KB limit")
 	ErrRemoteLogoInvalidFormat     = errors.New("unsupported logo format: upload a PNG or JPEG image")
-	ErrRemoteLogoInvalidDimensions = errors.New("logo image dimensions exceed the 4096x4096 limit")
+	ErrRemoteLogoInvalidDimensions = errors.New("logo image dimensions exceed the 2048x2048 limit")
 	ErrRemoteLogoOutputTooLarge    = errors.New("normalized logo PNG exceeds the 32 KB limit")
 )
 
@@ -125,6 +125,7 @@ func resizeNRGBA(src image.Image, outW, outH int) *image.NRGBA {
 		return dst
 	}
 
+	rgba64Src, hasFastRGBA64 := src.(image.RGBA64Image)
 	scaleX := float64(srcW) / float64(outW)
 	scaleY := float64(srcH) / float64(outH)
 	for dy := 0; dy < outH; dy++ {
@@ -155,8 +156,14 @@ func resizeNRGBA(src image.Image, outW, outH int) *image.NRGBA {
 						continue
 					}
 					w := wx * wy
-					// RGBA() returns 16-bit alpha-premultiplied channels.
-					r, g, b, a := src.At(sb.Min.X+sx, sb.Min.Y+sy).RGBA()
+					// RGBA()/RGBA64At() return 16-bit alpha-premultiplied channels.
+					var r, g, b, a uint32
+					if hasFastRGBA64 {
+						c := rgba64Src.RGBA64At(sb.Min.X+sx, sb.Min.Y+sy)
+						r, g, b, a = uint32(c.R), uint32(c.G), uint32(c.B), uint32(c.A)
+					} else {
+						r, g, b, a = src.At(sb.Min.X+sx, sb.Min.Y+sy).RGBA()
+					}
 					rSum += float64(r) * w
 					gSum += float64(g) * w
 					bSum += float64(b) * w

@@ -3,10 +3,58 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
+
+func approvalLockDir(baseDir string) string {
+	dir := filepath.Join(baseDir, "approval-locks")
+	_ = os.MkdirAll(dir, 0o700)
+	_ = protectE2ESessionDir(dir)
+	return dir
+}
+
+func createApprovalPendingMarker(lockDir string) func() {
+	if lockDir == "" {
+		return func() {}
+	}
+	_ = os.MkdirAll(lockDir, 0o700)
+	_ = protectE2ESessionDir(lockDir)
+	reapStaleApprovalMarkers(lockDir)
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return func() {}
+	}
+	path := filepath.Join(lockDir, "approval-pending-"+hex.EncodeToString(id[:]))
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	_ = f.Close()
+	return func() { _ = os.Remove(path) }
+}
+
+func reapStaleApprovalMarkers(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-15 * time.Minute)
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "approval-pending-") {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
+}
 
 func createConsentResultFile(baseDir string) (string, func(), error) {
 	dir, err := os.MkdirTemp(baseDir, "remote-consent-")

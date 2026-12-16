@@ -1090,8 +1090,22 @@ injection start.
     than `0.15.0` are refused by the server with `409`
     (`remote_approval_agent_update_required`), and sidecars older than `0.20.0`
     are refused by the agent (`unsupported`).
-  - If no interactive user is signed in on the endpoint, the agent denies the
+  - If no active unlocked local graphical/console user is signed in on the
+    endpoint (including Linux SSH-only logins, greeters, locked screens, or
+    Windows RDP-only sessions without a console user), the agent denies the
     request immediately (`no_user`).
+  - On Linux, approval is verified against a trusted X11 server (`SO_PEERCRED`)
+    and bound to the approving user's active logind session; switching users or
+    logging out terminates the approved session.
+  - While any approval prompt is pending on a device, other active desktop
+    sessions on that endpoint (technicians or controlling guests) drop injected
+    mouse, keyboard, and paste input so remote input cannot click **Allow**.
+  - When `effective_remote_approval = true`, external desktop providers
+    (`meshcentral`, `rustdesk`) are refused (`409 remote_approval_native_only`),
+    and roles without `devices.remote.approval` cannot disable required
+    approval by moving/unfiling devices or deleting org containers. Background
+    `files` and `terminal` sessions require separate `devices.files` /
+    `devices.terminal` permissions and are outside interactive desktop approval.
   - The native approval prompt (**Allow** / **Deny**, defaulting to **Deny** on
     `Escape` or window close) waits up to **10 minutes (600 seconds)** with a
     visible countdown and 20-second keepalive frames. If there is no response,

@@ -200,7 +200,15 @@ func promptEndUserApproval(req approvalRequest) string {
 		go func() {
 			select {
 			case <-req.Cancel:
-				procPostMessage.Call(hwnd, wmApp+3, 0, 0)
+				st.mu.Lock()
+				target := uintptr(0)
+				if !st.decided {
+					target = st.hwnd
+				}
+				st.mu.Unlock()
+				if target != 0 {
+					procPostMessage.Call(target, wmApp+3, 0, 0)
+				}
 			case <-cancelStop:
 			}
 		}()

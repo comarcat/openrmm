@@ -219,6 +219,17 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
 	if !s.requireScope(w, r, models.ScopeGroup, id) {
 		return
 	}
+	if !hasPermission(r, models.PermDevicesRemoteApproval) {
+		lowers, err := s.store.WouldLowerRemoteApprovalOnDelete(r.Context(), models.ScopeGroup, id)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if lowers {
+			writeErr(w, http.StatusForbidden, "deleting a department that disables required remote access approval requires "+models.PermDevicesRemoteApproval)
+			return
+		}
+	}
 	label := ""
 	if g, err := s.store.GetGroup(r.Context(), id); err == nil && g != nil {
 		label = g.Name
@@ -268,6 +279,21 @@ func (s *Server) setDeviceGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !hasPermission(r, models.PermDevicesRemoteApproval) {
+		lowers, err := s.store.WouldLowerRemoteApprovalOnGroupChange(r.Context(), agentID, in.GroupID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if lowers {
+			writeErr(w, http.StatusForbidden, "changing a device's department in a way that disables required remote access approval requires "+models.PermDevicesRemoteApproval)
+			return
+		}
+	}
+	hostname := ""
+	if ag, err := s.store.GetAgent(r.Context(), agentID); err == nil && ag != nil {
+		hostname = ag.Hostname
+	}
 	if err := s.store.SetAgentGroup(r.Context(), agentID, in.GroupID); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeErr(w, http.StatusConflict, "the department and device no longer belong to the same site")
@@ -276,6 +302,13 @@ func (s *Server) setDeviceGroup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	detail := map[string]any{"hostname": hostname}
+	if in.GroupID != nil && *in.GroupID != "" {
+		detail["group_id"] = *in.GroupID
+	} else {
+		detail["group_id"] = ""
+	}
+	s.auditConfig(r, "device.move", agentID, detail)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
