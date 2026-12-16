@@ -190,7 +190,7 @@ func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 	srv := New(cfg, st, h, jobs.New(st, h), rm, remote.NewRelay(), chatEngine, nil, nil)
 	router := srv.Router()
 
-	mkUser := func(role string) string {
+	mkUser := func(role string) (string, string) {
 		u, err := st.CreateUser(ctx, "ra-"+role+"-"+uuid.NewString()[:8], "hash", role)
 		if err != nil {
 			t.Fatal(err)
@@ -199,10 +199,10 @@ func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 		if err := st.CreateSession(ctx, u.ID, auth.Hash(tok), time.Now().Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
-		return tok
+		return u.ID, tok
 	}
-	adminTok := mkUser(models.RoleAdmin)
-	techTok := mkUser(models.RoleTech)
+	adminUserID, adminTok := mkUser(models.RoleAdmin)
+	techUserID, techTok := mkUser(models.RoleTech)
 
 	doJSON := func(method, path, tok string, payload any) *httptest.ResponseRecorder {
 		var rdr *bytes.Reader
@@ -298,6 +298,141 @@ func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 	_, recorded2, err := st.RecordRemoteConsent(ctx, rs.ID, ag.ID, models.RemoteConsentDenied)
 	if err != nil || recorded2 {
 		t.Fatalf("RecordRemoteConsent replay = (%v, %v), want false", recorded2, err)
+	}
+
+	// External desktop providers (meshcentral, rustdesk) are refused with 409
+	// remote_approval_native_only while effective_remote_approval is true.
+	rm.UpdateMeshConfig("https://mesh.example.test", "", "", true)
+	rm.SetRustDeskEnabled(true)
+	for _, extProvider := range []string{"meshcentral", "rustdesk"} {
+		rr = doJSON(http.MethodPost, "/api/devices/"+ag.ID+"/remote", techTok, map[string]any{"provider": extProvider})
+		if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "remote_approval_native_only") {
+			t.Fatalf("%s on approval-required device = %d %s, want 409 remote_approval_native_only", extProvider, rr.Code, rr.Body.String())
+		}
+	}
+
+	// Separation of duties: a custom role with clients.manage + devices.remote
+	// (without devices.remote.approval) cannot bypass required approval by
+	// unfiling/moving the device or deleting the client/department.
+	orgRoleKey := "org-mgr-" + uuid.NewString()[:8]
+	if _, err := st.CreateRole(ctx, &models.Role{
+		Key:         orgRoleKey,
+		Name:        "Org Manager",
+		Description: "clients.manage without devices.remote.approval",
+		Permissions: []string{models.PermClientsView, models.PermClientsManage, models.PermDevicesView, models.PermDevicesRemote},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, orgMgrTok := mkUser(orgRoleKey)
+	otherClient, err := st.CreateClient(ctx, "Unprotected Corp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherSite, err := st.CreateSite(ctx, otherClient.ID, "Open Site")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr := doJSON(http.MethodPatch, "/api/devices/"+ag.ID+"/site", orgMgrTok, map[string]any{"site_id": nil}); rr.Code != http.StatusForbidden {
+		t.Fatalf("unfile site without devices.remote.approval = %d, want 403", rr.Code)
+	}
+	if rr := doJSON(http.MethodPatch, "/api/devices/"+ag.ID+"/site", orgMgrTok, map[string]any{"site_id": otherSite.ID}); rr.Code != http.StatusForbidden {
+		t.Fatalf("move to unprotected site without devices.remote.approval = %d, want 403", rr.Code)
+	}
+	if rr := doJSON(http.MethodPost, "/api/devices/bulk/move", orgMgrTok, map[string]any{"agent_ids": []string{ag.ID}, "site_id": otherSite.ID}); rr.Code != http.StatusForbidden {
+		t.Fatalf("bulk move to unprotected site without devices.remote.approval = %d, want 403", rr.Code)
+	}
+	if rr := doJSON(http.MethodDelete, "/api/clients/"+client.ID, orgMgrTok, nil); rr.Code != http.StatusForbidden {
+		t.Fatalf("delete approval-requiring client without devices.remote.approval = %d, want 403", rr.Code)
+	}
+	// Legitimate control: moving to a site that also enforces approval succeeds.
+	if rr := doJSON(http.MethodPut, "/api/sites/"+otherSite.ID+"/remote-approval", adminTok, map[string]any{"required": true}); rr.Code != http.StatusOK {
+		t.Fatalf("enable approval on otherSite = %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := doJSON(http.MethodPatch, "/api/devices/"+ag.ID+"/site", orgMgrTok, map[string]any{"site_id": otherSite.ID}); rr.Code != http.StatusOK {
+		t.Fatalf("move to approval-enforcing site = %d: %s, want 200", rr.Code, rr.Body.String())
+	}
+	if rr := doJSON(http.MethodPatch, "/api/devices/"+ag.ID+"/site", orgMgrTok, map[string]any{"site_id": site.ID}); rr.Code != http.StatusOK {
+		t.Fatalf("move back to original approval-enforcing site = %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := doJSON(http.MethodPatch, "/api/devices/"+ag.ID+"/group", adminTok, map[string]any{"group_id": group.ID}); rr.Code != http.StatusOK {
+		t.Fatalf("reattach group = %d: %s", rr.Code, rr.Body.String())
+	}
+	// Move approval policy to the department level -> orgMgr cannot remove group or delete department.
+	if rr := doJSON(http.MethodPut, "/api/clients/"+client.ID+"/remote-approval", adminTok, map[string]any{"required": nil}); rr.Code != http.StatusOK {
+		t.Fatalf("clear client approval = %d", rr.Code)
+	}
+	if rr := doJSON(http.MethodPut, "/api/groups/"+group.ID+"/remote-approval", adminTok, map[string]any{"required": true}); rr.Code != http.StatusOK {
+		t.Fatalf("set group approval = %d", rr.Code)
+	}
+	if rr := doJSON(http.MethodPatch, "/api/devices/"+ag.ID+"/group", orgMgrTok, map[string]any{"group_id": nil}); rr.Code != http.StatusForbidden {
+		t.Fatalf("clear group lowering approval = %d, want 403", rr.Code)
+	}
+	if rr := doJSON(http.MethodDelete, "/api/groups/"+group.ID, orgMgrTok, nil); rr.Code != http.StatusForbidden {
+		t.Fatalf("delete approval-requiring group = %d, want 403", rr.Code)
+	}
+	// Restore client-level approval and clear group override for remaining assertions.
+	if rr := doJSON(http.MethodPut, "/api/clients/"+client.ID+"/remote-approval", adminTok, map[string]any{"required": true}); rr.Code != http.StatusOK {
+		t.Fatalf("restore client approval = %d", rr.Code)
+	}
+	if rr := doJSON(http.MethodPut, "/api/groups/"+group.ID+"/remote-approval", adminTok, map[string]any{"required": nil}); rr.Code != http.StatusOK {
+		t.Fatalf("clear group approval = %d", rr.Code)
+	}
+
+	// Replacing an approved native session that sponsors a live guest on an
+	// approval-required device immediately evicts the guest so it cannot stay
+	// connected while the replacement session awaits end-user consent; remote
+	// chat on a pending session is also refused with 403.
+	s1Leave := srv.presence.Join(remote.Viewer{
+		SessionID:       rs.ID,
+		AgentID:         ag.ID,
+		User:            techUserID,
+		Kind:            "native",
+		E2E:             true,
+		PendingApproval: false,
+		Since:           time.Now().UTC(),
+	})
+	defer s1Leave()
+	guestShareID := uuid.NewString()
+	guestSessID := uuid.NewString()
+	srv.guests.start(&guestSession{
+		shareID:   guestShareID,
+		sessionID: guestSessID,
+		agentID:   ag.ID,
+		sponsor:   techUserID,
+		name:      "Guest Bob",
+		e2e:       true,
+	})
+	rr = doJSON(http.MethodPost, "/api/devices/"+ag.ID+"/remote", techTok, map[string]any{
+		"provider":   "native",
+		"viewer_key": viewPub,
+		"replace":    true,
+	})
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("replace native remote start = %d: %s", rr.Code, rr.Body.String())
+	}
+	if srv.guests.owns(guestShareID, guestSessID) {
+		t.Fatal("live guest was not evicted when approved sponsor session was replaced by approval-gated session")
+	}
+	var rs2 models.RemoteSession
+	if err := json.Unmarshal(rr.Body.Bytes(), &rs2); err != nil || !rs2.RequireApproval {
+		t.Fatalf("unexpected replacement session: %+v err=%v", rs2, err)
+	}
+	s2Leave := srv.presence.Join(remote.Viewer{
+		SessionID:       rs2.ID,
+		AgentID:         ag.ID,
+		User:            adminUserID,
+		Kind:            "native",
+		E2E:             true,
+		PendingApproval: true,
+		Since:           time.Now().UTC(),
+	})
+	defer s2Leave()
+	if rr := doJSON(http.MethodPost, "/api/devices/"+ag.ID+"/remote-chat", adminTok, map[string]any{
+		"session_id": rs2.ID,
+		"kid":        "kid-pending",
+		"cursor":     0,
+	}); rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "active encrypted desktop session") {
+		t.Fatalf("technician remote-chat while PendingApproval = %d %s, want 403 active encrypted desktop session", rr.Code, rr.Body.String())
 	}
 
 	// Device-level false override exempts this device while client stays required.
