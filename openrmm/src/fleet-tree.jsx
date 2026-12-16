@@ -82,7 +82,10 @@ function useFleetTree(screen, available, search) {
   // later repeating the same search. The derived value is open immediately.
   if (searched.query !== query) setSearched({ query, closed: {} });
   const closed = query ? (searched.query === query ? searched.closed : {}) : manual;
-  const mode = available ? (preference.key === storageKey ? preference.mode : readMode()) : 'flat';
+  // The view the viewer chose, and the one shown: the list until there is an
+  // organization to draw.
+  const preferred = preference.key === storageKey ? preference.mode : readMode();
+  const mode = available ? preferred : 'flat';
   const setMode = (value) => {
     setPreference({ key: storageKey, mode: value });
     try { localStorage.setItem(storageKey, value); } catch (e) {}
@@ -94,7 +97,7 @@ function useFleetTree(screen, available, search) {
     });
     else setManual((s) => ({ ...s, [key]: !s[key] }));
   };
-  return { mode, setMode, closed, toggle, available };
+  return { mode, preferred, setMode, closed, toggle, available };
 }
 
 function FleetViewChoice({ tree }) {

@@ -240,7 +240,10 @@ function DevicesScreen({ navigate }) {
     siteDir: sort.key === 'site' ? sort.dir : 'asc',
     deptDir: sort.key === 'department' ? sort.dir : 'asc',
   }) : filtered.map((row) => ({ kind: 'agent', key: 'agent:' + row.id, row }));
-  const paging = useListPaging('rmm-devices-page-size', filterKey + '\n' + sort.key + ':' + sort.dir + '\n' + tree.mode);
+  // A view the viewer picks starts again at page 1. The switch from the list to
+  // the tree when sites and groups arrive after the devices does not, or a page
+  // turned in that moment would be thrown back to page 1.
+  const paging = useListPaging('rmm-devices-page-size', filterKey + '\n' + sort.key + ':' + sort.dir + '\n' + tree.preferred);
   const paged = window.FleetTree.page(entries, paging.page, paging.pageSize);
   // A sortable header cell (a render helper, not a component, so the header
   // keeps its focus across renders).

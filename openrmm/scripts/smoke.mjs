@@ -227,8 +227,11 @@ const server = createServer(async (req, res) => {
         if (pathname === '/api/patch-policies') return json(res, 200, { policies: pagedPatchPolicies, total: pagedPatchPolicies.length });
         if (pathname === '/api/devices') return json(res, 200, { devices: pagedDevices });
         if (pathname === '/api/clients') return json(res, 200, { clients: [{ id: 'pclient-1', name: 'Paged Client' }] });
-        if (pathname === '/api/sites') return json(res, 200, { sites: [{ id: 'psite-1', client_id: 'pclient-1', name: 'Paged HQ' }] });
-        if (pathname === '/api/groups') return json(res, 200, { groups: [{ id: 'pgrp-1', site_id: 'psite-1', name: 'Operations' }] });
+        // Sites and groups answer after the devices and after the flow has
+        // started, as they can on a busy server. They turn the Devices list
+        // into the organization tree, which must keep a page already turned.
+        if (pathname === '/api/sites') { setTimeout(() => json(res, 200, { sites: [{ id: 'psite-1', client_id: 'pclient-1', name: 'Paged HQ' }] }), 3000); return; }
+        if (pathname === '/api/groups') { setTimeout(() => json(res, 200, { groups: [{ id: 'pgrp-1', site_id: 'psite-1', name: 'Operations' }] }), 3000); return; }
         if (pathname === '/api/enroll-tokens') return json(res, 200, []);
       }
       if (patchScanScenario) {
@@ -589,7 +592,7 @@ async function listPagingSearchBrowserFlow() {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, value);
     el.dispatchEvent(new Event('change', { bubbles: true }));
   };
-  const verifyScreen = async (navLabel, pagerName, searchPlaceholder, needleText, extraTab, emptyText = 'No matches') => {
+  const verifyScreen = async (navLabel, pagerName, searchPlaceholder, needleText, extraTab, emptyText = 'No matches', settled) => {
     (await wait(() => navBtn(navLabel), 'nav ' + navLabel)).click();
     if (extraTab) {
       (await wait(() => [...document.querySelectorAll('main button')].find((el) => el.textContent.trim() === extraTab), 'tab ' + extraTab)).click();
@@ -598,6 +601,10 @@ async function listPagingSearchBrowserFlow() {
     await wait(() => pager()?.textContent.includes('1–100') && pager()?.textContent.includes('125'), pagerName + ' page 1');
     pager().querySelector('button[title="Next page"]').click();
     await wait(() => pager()?.textContent.includes('101–125') && document.body.textContent.includes(needleText), pagerName + ' page 2');
+    if (settled) {
+      await wait(settled, pagerName + ' settled');
+      await wait(() => pager()?.textContent.includes('101–125'), pagerName + ' page 2 kept');
+    }
     choose(pager().querySelector('select'), '50');
     await wait(() => pager()?.textContent.includes('1–50') && pager()?.textContent.includes('Page 1 of 3'), pagerName + ' page size 50');
     const input = await wait(() => document.querySelector(`input[placeholder*="${searchPlaceholder}"]`), pagerName + ' search input');
@@ -609,7 +616,9 @@ async function listPagingSearchBrowserFlow() {
     await wait(() => pager()?.textContent.includes('1–50'), pagerName + ' restored');
   };
 
-  await verifyScreen('Devices', 'devices', 'Search hostname', 'ZNeedleDevice-121', undefined, 'No devices match');
+  // The view choice appears once sites or groups have loaded.
+  const fleetViewChoice = () => document.querySelector('main [role="group"][aria-label="View"]');
+  await verifyScreen('Devices', 'devices', 'Search hostname', 'ZNeedleDevice-121', undefined, 'No devices match', fleetViewChoice);
   await verifyScreen('Jobs', 'jobs', 'Search jobs', 'NeedleJob');
   await verifyScreen('Checks', 'checks', 'Search checks', 'NeedleCheck');
   await verifyScreen('Scheduled tasks', 'tasks', 'Search scheduled tasks', 'NeedleTask');

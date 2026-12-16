@@ -14,6 +14,16 @@ tag.
   - Added a subtle, click-through top-center dark pill (`Remote session active`) on Windows, macOS, and Linux during active native technician desktop sessions, visible both locally and in the technician's stream.
   - Added global Admin settings under **Configuration → Remote access → Native** to display the technician's account username in the remote session chat (`remote.show_technician_name`) and upload a custom company PNG/JPEG logo (`PUT/GET/DELETE /api/config/remote-logo`, normalized to ≤ 64×64 PNG and cached by SHA-256 outside the macOS `.app` bundle, falling back to OpenRMM default).
 
+### Fixed
+
+- **A page turned on Devices before the sites and groups loaded no longer
+  jumps back to page 1.** When sites and groups answer after the devices, the
+  list becomes the organization tree a moment later, and that switch started
+  the list again at page 1, as if the viewer had picked another view. Only a
+  view the viewer picks does that now. The console smoke test answers sites
+  and groups late to cover it; this was also why its list paging step failed
+  now and then in CI.
+
 ## [0.14.1] - 2026-12-14
 
 ### Added
