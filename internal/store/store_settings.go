@@ -53,6 +53,36 @@ func (s *Store) DeleteAppSetting(ctx context.Context, key string) error {
 	return s.writeAppSetting(ctx, key, `DELETE FROM app_settings WHERE key=$1`, key)
 }
 
+// UpsertAppSettings writes multiple public/secret app_settings rows atomically
+// in one transaction so coupled settings (such as a normalized logo PNG and its
+// SHA-256 digest) are never observed half-written.
+func (s *Store) UpsertAppSettings(ctx context.Context, items []AppSetting) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, it := range items {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO app_settings (key, value, is_secret, updated_at)
+			VALUES ($1,$2,$3,now())
+			ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, is_secret=EXCLUDED.is_secret, updated_at=now()`,
+			it.Key, it.Value, it.IsSecret); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// DeleteAppSettings removes multiple app_settings rows atomically.
+func (s *Store) DeleteAppSettings(ctx context.Context, keys ...string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `DELETE FROM app_settings WHERE key = ANY($1)`, keys)
+	return err
+}
+
 // UpsertAppSetting writes a setting value.
 func (s *Store) UpsertAppSetting(ctx context.Context, key, value string, secret bool) error {
 	return s.writeAppSetting(ctx, key, `

@@ -650,6 +650,53 @@ function DeviceRole({ device, canEdit }) {
   );
 }
 
+function DeviceRemoteApproval({ device, sites, clients, groups, canEdit, onUpdated }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const site = (sites || []).find((s) => s.id === device.site_id);
+  const client = site ? (clients || []).find((c) => c.id === site.client_id) : null;
+  const group = (groups || []).find((g) => g.id === device.group_id);
+  const inheritedEffective = group?.remote_approval_required != null ? !!group.remote_approval_required
+    : site?.remote_approval_required != null ? !!site.remote_approval_required
+    : client?.remote_approval_required != null ? !!client.remote_approval_required
+    : false;
+  const own = device.remote_approval_required;
+  const encoded = own === true ? 'true' : own === false ? 'false' : '';
+  const save = async (next) => {
+    const required = next === 'true' ? true : next === 'false' ? false : null;
+    setBusy(true);
+    try {
+      await api.setRemoteApproval('agent', device.id, required);
+      window.dataBus.emit('devices');
+      if (onUpdated) onUpdated();
+      toast.success(t('approval.saved'));
+    } catch (e) {
+      toast.error(t('common.failed'), e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const inheritedLabel = inheritedEffective ? t('approval.inheritRequired') : t('approval.inheritOff');
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-muted">
+      <span>{t('approval.label')}:</span>
+      {canEdit ? (
+        <Select aria-label={t('approval.label')} value={encoded} disabled={busy} onChange={(e) => save(e.target.value)} className="w-auto">
+          <option value="">{inheritedLabel}</option>
+          <option value="true">{t('approval.required')}</option>
+          <option value="false">{t('approval.notRequired')}</option>
+        </Select>
+      ) : (
+        <span className={cx(device.effective_remote_approval ? 'text-warn font-medium' : 'text-ink')}>
+          {device.effective_remote_approval ? t('approval.required') : t('approval.offDefault')}
+          {device.remote_approval_source && device.remote_approval_source !== 'default' && device.remote_approval_source !== 'agent'
+            ? ' (' + tEnum('approval.source', device.remote_approval_source) + ')' : ''}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
   const { can } = useAuth();
   const toast = useToast();
@@ -759,6 +806,7 @@ function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
                 )}
                 {d.description && <div className="text-[12px] text-faint mt-1">{d.description}</div>}
                 <DeviceRole device={d} canEdit={can('devices.manage')} />
+                <DeviceRemoteApproval device={d} sites={sites} clients={clients} groups={groups} canEdit={can('devices.remote.approval')} onUpdated={() => devQ.refetch()} />
               </div>
               <button onClick={onClose} className="text-faint hover:text-ink p-1.5 -mr-1.5"><Icon name="close" size={18} /></button>
             </div>
@@ -1389,6 +1437,19 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
   // Either way this tab stops reconnecting until the operator chooses.
   const [conflict, setConflict] = useState(null);
   const takeOverRef = useRef(() => {});
+  const retryConnectRef = useRef(() => {});
+  // End-user remote access approval state:
+  // null | { state: 'pending'|'denied'|'timeout'|'no_user'|'unsupported', remainingSec?, message? }
+  const [approval, setApproval] = useState(null);
+  const approvalTerminalRef = useRef(false);
+  useEffect(() => {
+    if (approval?.state !== 'pending') return;
+    const timer = setInterval(() => {
+      setApproval((cur) => cur && cur.state === 'pending'
+        ? { ...cur, remainingSec: Math.max(0, (cur.remainingSec || 0) - 1) } : cur);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [approval?.state]);
   const [chatOpen, setChatOpen] = useState(!guest); // side chat panel visible
   useEffect(() => {
     const box = chatBoxRef.current;
@@ -1505,9 +1566,29 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
             ws.exchangeChat?.(room, m.envelope, 'user').catch(() => {});
           }
         }
+        else if (m.t === 'consent_pending') {
+          const sec = Number(m.remaining_sec ?? m.timeout_sec ?? 600);
+          setStatus('awaiting_approval');
+          setApproval({ state: 'pending', remainingSec: Math.max(0, Math.round(sec)), timeoutSec: Number(m.timeout_sec || 600) });
+        }
+        else if (m.t === 'consent_result') {
+          if (m.decision === 'approved') {
+            approvalTerminalRef.current = false;
+            setApproval(null);
+            setStatus('streaming');
+            try { wsRef.current?.send(JSON.stringify({ t: 'kf' })); } catch (e) {}
+          } else {
+            approvalTerminalRef.current = true;
+            const st = ['denied', 'timeout', 'no_user', 'unsupported'].includes(m.decision) ? m.decision : 'denied';
+            setApproval({ state: st, message: m.text || '' });
+            setStatus('closed');
+          }
+        }
         else if (m.t === 'hello') {
           setVer(m.v);
           setHostUser(m.user || '');
+          setApproval((cur) => cur?.state === 'pending' ? null : cur);
+          setStatus((cur) => cur === 'awaiting_approval' ? 'streaming' : cur);
           setCad({ available: !!m.cad, reason: m.cad_error || (m.cad ? '' : t('viewer.updateModule')) });
           // A capture the endpoint cannot perform is the black screen this
           // viewer would otherwise show without explanation.
@@ -1595,6 +1676,8 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
     let sessionId = null; // this tab's last session, taken back without asking after a drop
     let stopChatPoll = () => {};
     const connect = async (replace) => {
+      approvalTerminalRef.current = false;
+      setApproval(null);
       setConflict(null);
       setCad({ available: false, reason: t('viewer.waitingModule') });
       setMonitors({ list: [], selected: 0, all: true });
@@ -1612,6 +1695,12 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         const options = { viewer_key: ephemeral?.pub, replace: !!replace, resume: sessionId || undefined };
         session = g ? await g.broker(ephemeral?.pub) : await api.startRemote(deviceId, filesOnly ? 'files' : 'native', options);
       } catch (e) {
+        if (!stopped && e.code === 'remote_approval_agent_update_required') {
+          approvalTerminalRef.current = true;
+          const message = t('viewer.approvalAgentUpdate');
+          setApproval({ state: 'unsupported', message });
+          setStatus('closed'); toast.error(message); return;
+        }
         if (!stopped && ['remote_e2e_required', 'remote_agent_update_required', 'remote_device_key_issue'].includes(e.code)) {
           const message = t(e.code === 'remote_agent_update_required' ? 'viewer.encryptionAgentUpdate'
             : e.code === 'remote_device_key_issue' ? 'viewer.deviceKeyIssue' : 'viewer.encryptionFailed');
@@ -1653,7 +1742,11 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
           identityRejected = true;
           setNotice(t('viewer.deviceKeyChanged')); toast.error(t('viewer.deviceKeyChanged')); ws.close(); return;
         }
-        retries = 0; setStatus(filesOnly ? 'connected' : 'streaming'); setNotice(null);
+        retries = 0;
+        const awaiting = !!session.require_approval && !filesOnly && !g;
+        setStatus(filesOnly ? 'connected' : (awaiting ? 'awaiting_approval' : 'streaming'));
+        if (awaiting) setApproval((cur) => cur || { state: 'pending', remainingSec: 600, timeoutSec: 600 });
+        setNotice(null);
         setEncrypted(!!ws.encrypted);
         if (ws.encrypted && !filesOnly && (g || can('devices.remote.share'))) {
           let exchange = Promise.resolve(), queued = 0, ticks = 0, polling = false;
@@ -1723,14 +1816,14 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         // keyframe; jump straight into the browser. Desktop sessions request a frame.
         if (filesOnly && allowFiles) {
           if (!openedFilesRef.current) { openedFilesRef.current = true; browse(rootPath); }
-        } else {
+        } else if (!awaiting) {
           try { ws.send(JSON.stringify({ t: 'kf' })); } catch (e) {}
         }
       };
       ws.onerror = () => {};
       ws.onclose = (ev) => {
         if (stopped || ws !== wsRef.current) return;
-        if (identityRejected) { setStatus('closed'); return; }
+        if (identityRejected || approvalTerminalRef.current) { setStatus('closed'); return; }
         stopChatPoll();
         setEncrypted(false);
         setRoom(null);
@@ -1750,6 +1843,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
       ws.onmessage = onMsg;
     };
     takeOverRef.current = () => { retries = 0; connect(true); };
+    retryConnectRef.current = () => { retries = 0; connect(false); };
 
     const send = (o) => { const ws = wsRef.current; if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
     const norm = (e) => { const r = cv.getBoundingClientRect(); return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) }; };
@@ -2047,6 +2141,49 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         ) : (<>
         <div className="relative flex-1 overflow-auto p-2 scroll-area">
           <canvas ref={canvasRef} tabIndex={0} style={canvasStyle} className={cx('outline-hidden remote-canvas', scale === 'fit' ? 'absolute inset-0 m-auto max-w-full max-h-full' : 'block mx-auto')} />
+          {approval && (
+            <div className="absolute inset-0 z-[3] flex items-center justify-center bg-black/75 p-4">
+              <div className="max-w-sm w-full rounded-xl border border-line bg-card p-5 text-center shadow-2xl">
+                {approval.state === 'pending' ? (
+                  <>
+                    <div className="mx-auto flex justify-center"><Spinner size={24} /></div>
+                    <div className="mt-3 text-[14px] font-semibold text-ink">{t('viewer.approvalWaitingTitle')}</div>
+                    <p className="mt-1.5 text-[12.5px] text-muted">{t('viewer.approvalWaitingBody', { host: hostname })}</p>
+                    <div className="mt-2 text-[12px] text-faint mono tabular">
+                      {t('viewer.approvalCountdown', {
+                        time: Math.floor((approval.remainingSec || 0) / 60) + ':' + String((approval.remainingSec || 0) % 60).padStart(2, '0'),
+                      })}
+                    </div>
+                    <div className="mt-4 flex justify-center">
+                      <Button variant="secondary" size="sm" onClick={() => { sendJSON({ t: 'consent_cancel' }); onClose(); }}>{t('action.cancel')}</Button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <Icon name="shield" size={22} className="mx-auto text-warn" />
+                    <div className="mt-2 text-[14px] font-semibold text-ink">
+                      {t(approval.state === 'timeout' ? 'viewer.approvalTimeoutTitle'
+                        : approval.state === 'no_user' ? 'viewer.approvalNoUserTitle'
+                        : approval.state === 'unsupported' ? 'viewer.approvalUnsupportedTitle'
+                        : 'viewer.approvalDeniedTitle')}
+                    </div>
+                    <p className="mt-1.5 text-[12.5px] text-muted">
+                      {approval.message || t(approval.state === 'timeout' ? 'viewer.approvalTimeoutBody'
+                        : approval.state === 'no_user' ? 'viewer.approvalNoUserBody'
+                        : approval.state === 'unsupported' ? 'viewer.approvalAgentUpdate'
+                        : 'viewer.approvalDeniedBody', { host: hostname })}
+                    </p>
+                    <div className="mt-4 flex justify-center gap-2">
+                      <Button variant="secondary" size="sm" onClick={onClose}>{t('action.close')}</Button>
+                      {approval.state !== 'unsupported' && (
+                        <Button variant="primary" size="sm" icon="refresh" onClick={() => retryConnectRef.current()}>{t('viewer.approvalRetry')}</Button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
           {conflict && (
             <div className="absolute inset-0 z-[3] flex items-center justify-center bg-black/70 p-4">
               <div className="max-w-sm rounded-xl border border-line bg-card p-5 text-center shadow-2xl">
@@ -2064,7 +2201,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
               emits nothing for an opacity modifier on one (bg-panel/95), which
               left these see-through over the black viewer. */}
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[2] w-[min(92%,640px)] flex flex-col items-center gap-2 pointer-events-none">
-            {!isGuest && status === 'streaming' && can('devices.remote.share') && <GuestRequests deviceId={deviceId} accept={acceptGuest} sync={syncGuestRooms} />}
+            {!isGuest && !approval && status === 'streaming' && can('devices.remote.share') && <GuestRequests deviceId={deviceId} accept={acceptGuest} sync={syncGuestRooms} />}
             {notice && (
               <div className="pointer-events-auto max-w-full rounded-lg border border-warn bg-card px-3.5 py-2 text-[12px] text-ink flex items-start gap-2 shadow-lg">
                 <Icon name="info" size={14} className="text-warn shrink-0 mt-0.5" />

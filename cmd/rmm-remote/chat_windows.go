@@ -3,6 +3,7 @@
 package main
 
 import (
+	"image"
 	"log"
 	"runtime"
 	"strings"
@@ -130,6 +131,14 @@ type msgStruct struct {
 
 type chatWindow struct {
 	self       string // how the person here is named (selfLabel)
+	techLabel  string // technician label ("Technician" or account username)
+	title      string
+	logoImg    *image.NRGBA
+	logoBmp    uintptr
+	fallbackI  uintptr
+	customI    uintptr
+	customISm  uintptr
+	headerFont uintptr
 	hwnd       uintptr
 	history    uintptr
 	input      uintptr
@@ -145,7 +154,17 @@ var activeChat *chatWindow
 func u16(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
 
 func newChatWindow(title string, onSend func(string)) *chatWindow {
-	cw := &chatWindow{onSend: onSend, self: selfLabel(sessionAccount())}
+	return newChatWindowWithBranding(title, "", nil, onSend)
+}
+
+func newChatWindowWithBranding(title, techName string, logoImg *image.NRGBA, onSend func(string)) *chatWindow {
+	cw := &chatWindow{
+		onSend:    onSend,
+		self:      selfLabel(sessionAccount()),
+		techLabel: chatTechLabel(techName),
+		title:     title,
+		logoImg:   logoImg,
+	}
 	activeChat = cw
 	ready := make(chan struct{})
 	go func() {
@@ -185,29 +204,52 @@ func (cw *chatWindow) create(title string) {
 	hInst, _, _ := procGetModuleH.Call(0)
 	bgBrush, _, _ = procCreateSolidBrush.Call(clrWinBg)
 	ctlBrush, _, _ = procCreateSolidBrush.Call(clrCtlBg)
+	hIcon := appIcon(hInst, smCxIcon)
+	hIconSm := appIcon(hInst, smCxSmIcon)
+	if cw.logoImg != nil {
+		if ic := createIconFromNRGBA(cw.logoImg, 32); ic != 0 {
+			cw.customI = ic
+			hIcon = ic
+		}
+		if icSm := createIconFromNRGBA(cw.logoImg, 16); icSm != 0 {
+			cw.customISm = icSm
+			hIconSm = icSm
+		}
+		cw.logoBmp = createBlendedDIB(cw.logoImg, 24, 24, clrWinBg)
+	} else {
+		cw.fallbackI = hIcon
+	}
 	className := u16("RMMChatWindow")
 	wc := wndClassExW{
 		style:         0,
 		lpfnWndProc:   syscall.NewCallback(wndProc),
 		hInstance:     hInst,
-		hIcon:         appIcon(hInst, smCxIcon),
-		hIconSm:       appIcon(hInst, smCxSmIcon),
+		hIcon:         hIcon,
+		hIconSm:       hIconSm,
 		hbrBackground: bgBrush,
 		lpszClassName: className,
 	}
 	wc.cbSize = uint32(unsafe.Sizeof(wc))
-	if atom, _, _ := procRegisterClass.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 {
+	if atom, _, err := procRegisterClass.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 && err != syscall.Errno(1410) {
 		log.Printf("chat: RegisterClassEx failed; chat display disabled")
 		return
 	}
+	const headerH = 36
 	hwnd, _, _ := procCreateWindow.Call(
 		wsExTopmost, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(u16(title))),
-		wsChatStyle|wsVisible, cwUseDefault, cwUseDefault, 360, 460, 0, 0, hInst, 0)
+		wsChatStyle|wsVisible, cwUseDefault, cwUseDefault, 360, 460+headerH, 0, 0, hInst, 0)
 	if hwnd == 0 {
 		log.Printf("chat: CreateWindowEx failed; chat display disabled")
 		return
 	}
 	cw.hwnd = hwnd
+	// Ensure custom icon applies even if the class was already registered.
+	if hIcon != 0 {
+		procSendMessage.Call(hwnd, 0x0080, 1, hIcon) // WM_SETICON, ICON_BIG
+	}
+	if hIconSm != 0 {
+		procSendMessage.Call(hwnd, 0x0080, 0, hIconSm) // WM_SETICON, ICON_SMALL
+	}
 	// Rounded corners + dark title bar (Windows 11 / recent Win10; no-op older).
 	pref := int32(dwmcpRound)
 	procDwmSetWindowAttribute.Call(hwnd, dwmaCornerPref, uintptr(unsafe.Pointer(&pref)), 4)
@@ -221,11 +263,11 @@ func (cw *chatWindow) create(title string) {
 		return
 	}
 	cw.history, _, _ = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("RICHEDIT50W"))), 0,
-		wsChild|wsVisible|wsVScroll|esMultiline|esAutoVScroll|esReadonly, 8, 8, 328, 360, hwnd, idHistory, hInst, 0)
+		wsChild|wsVisible|wsVScroll|esMultiline|esAutoVScroll|esReadonly, 8, 8+headerH, 328, 360, hwnd, idHistory, hInst, 0)
 	cw.input, _, _ = procCreateWindow.Call(0, uintptr(unsafe.Pointer(editClass)), 0,
-		wsChild|wsVisible|0x0080|0x00010000, 8, 376, 252, 28, hwnd, idInput, hInst, 0)
+		wsChild|wsVisible|0x0080|0x00010000, 8, 376+headerH, 252, 28, hwnd, idInput, hInst, 0)
 	btn, _, _ := procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16("Send"))),
-		wsChild|wsVisible, 268, 376, 68, 28, hwnd, idSend, hInst, 0)
+		wsChild|wsVisible, 268, 376+headerH, 68, 28, hwnd, idSend, hInst, 0)
 	// Subclass the input box so Enter submits (a single-line EDIT ignores it by
 	// default). We forward Enter as a Send button click and swallow the keystroke.
 	newEditProc := syscall.NewCallback(editSubclassProc)
@@ -235,6 +277,9 @@ func (cw *chatWindow) create(title string) {
 	// Use a modern UI font instead of the dated default (System/MS Sans Serif).
 	font, _, _ := procCreateFont.Call(
 		^uintptr(0)-14, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, // height -15, weight 400, ClearType
+		uintptr(unsafe.Pointer(u16("Segoe UI"))))
+	cw.headerFont, _, _ = procCreateFont.Call(
+		^uintptr(0)-13, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
 		uintptr(unsafe.Pointer(u16("Segoe UI"))))
 	for _, h := range []uintptr{cw.history, cw.input, btn} {
 		procSendMessage.Call(h, wmSetFont, font, 1)
@@ -310,7 +355,7 @@ func (cw *chatWindow) flushMessages() {
 		color := uint32(clrText)
 		if strings.HasPrefix(line, "Tech: ") {
 			color = 0x00FFB5D8
-			line = "Technician: " + strings.TrimPrefix(line, "Tech: ")
+			line = cw.techLabel + ": " + strings.TrimPrefix(line, "Tech: ")
 		}
 		if strings.HasPrefix(line, "You: ") {
 			color = 0x00B5E8A4
@@ -342,6 +387,24 @@ func (cw *chatWindow) close() {
 func wndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	cw := activeChat
 	switch msg {
+	case wmPaint:
+		var ps paintStruct
+		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		if hdc != 0 && cw != nil {
+			if cw.logoBmp != 0 {
+				blitBitmap(hdc, cw.logoBmp, 10, 8, 24, 24)
+			} else if cw.fallbackI != 0 {
+				procDrawIconEx.Call(hdc, 10, 8, cw.fallbackI, 24, 24, 0, 0, diNormal)
+			}
+			oldFont, _, _ := procSelectObject.Call(hdc, cw.headerFont)
+			procSetBkMode.Call(hdc, bkTransparent)
+			procSetTextColor.Call(hdc, clrText)
+			rc := winRect{Left: 42, Top: 6, Right: 336, Bottom: 34}
+			procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(u16(cw.title))), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
+			procSelectObject.Call(hdc, oldFont)
+		}
+		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		return 0
 	case wmCtlEdit, wmCtlStatic:
 		// Dark-theme the child controls (wparam = HDC).
 		procSetBkColor.Call(wparam, clrCtlBg)
@@ -372,6 +435,20 @@ func wndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		if cw != nil {
+			if cw.logoBmp != 0 {
+				procDeleteObject.Call(cw.logoBmp)
+			}
+			if cw.customI != 0 {
+				procDestroyIcon.Call(cw.customI)
+			}
+			if cw.customISm != 0 {
+				procDestroyIcon.Call(cw.customISm)
+			}
+			if cw.headerFont != 0 {
+				procDeleteObject.Call(cw.headerFont)
+			}
+		}
 		procPostQuit.Call(0)
 		return 0
 	}

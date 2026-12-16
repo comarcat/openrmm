@@ -1,0 +1,166 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/p1ngu/rmm/internal/models"
+	"github.com/p1ngu/rmm/internal/protocol"
+)
+
+func TestSyncChatLogoCache(t *testing.T) {
+	dir := t.TempDir()
+	a := &agent{statePath: filepath.Join(dir, "state.json")}
+
+	pngBytes := []byte("\x89PNG\r\n\x1a\nfake-normalized-logo")
+	sum := sha256.Sum256(pngBytes)
+	shaHex := hex.EncodeToString(sum[:])
+	b64 := base64.StdEncoding.EncodeToString(pngBytes)
+
+	// Mismatched hash must be rejected.
+	if got := a.syncChatLogoCache(strings.Repeat("0", 64), b64); got != "" {
+		t.Fatalf("mismatched hash accepted: %q", got)
+	}
+	if got := a.cachedChatLogoSHA(); got != "" {
+		t.Fatalf("unexpected cached sha after rejected write: %q", got)
+	}
+
+	// Valid logo is cached and returned.
+	if got := a.syncChatLogoCache(shaHex, b64); got != b64 {
+		t.Fatalf("syncChatLogoCache returned %q, want %q", got, b64)
+	}
+	if got := a.cachedChatLogoSHA(); got != shaHex {
+		t.Fatalf("cachedChatLogoSHA = %q, want %q", got, shaHex)
+	}
+
+	// Subsequent call with matching hash and omitted PNG serves from cache.
+	if got := a.syncChatLogoCache(shaHex, ""); got != b64 {
+		t.Fatalf("cached lookup returned %q, want %q", got, b64)
+	}
+}
+
+func TestWatchConsentResultQueuesControlMessage(t *testing.T) {
+	dir := t.TempDir()
+	path, cleanup, err := createConsentResultFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &agent{send: make(chan []byte, 4)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.watchConsentResult("sess-123", path, "alice", 5, cleanup)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	if err := os.WriteFile(path, []byte(`{"decision":"approved"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("watchConsentResult did not return after decision was written")
+	}
+
+	select {
+	case raw := <-a.send:
+		var env protocol.Envelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			t.Fatal(err)
+		}
+		if env.Type != protocol.MsgRemoteConsent {
+			t.Fatalf("env.Type = %q, want %q", env.Type, protocol.MsgRemoteConsent)
+		}
+		var msg protocol.RemoteConsentMsg
+		if err := json.Unmarshal(env.Data, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg.SessionID != "sess-123" || msg.Decision != models.RemoteConsentApproved || msg.EndpointUser != "alice" {
+			t.Fatalf("unexpected consent msg: %+v", msg)
+		}
+	default:
+		t.Fatal("expected MsgRemoteConsent on agent send queue")
+	}
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("consent IPC file was not cleaned up: %v", err)
+	}
+}
+
+func TestStartRemoteSessionDeniesWhenNoUserSignedIn(t *testing.T) {
+	prev := currentLoggedInUser
+	currentLoggedInUser = func() string { return "" }
+	t.Cleanup(func() { currentLoggedInUser = prev })
+
+	gotFrame := make(chan []byte, 1)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, raw, err := c.ReadMessage()
+		if err == nil {
+			gotFrame <- raw
+		}
+	}))
+	defer srv.Close()
+
+	a := &agent{
+		wsURL: "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/agent",
+		send:  make(chan []byte, 4),
+	}
+	a.startRemoteSession(protocol.RemoteStartMsg{
+		SessionID:       "sess-nouser",
+		AgentTicket:     "ticket-nouser",
+		Kind:            protocol.RemoteKindDesktop,
+		RequireApproval: true,
+	})
+
+	select {
+	case raw := <-a.send:
+		var env protocol.Envelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			t.Fatal(err)
+		}
+		var msg protocol.RemoteConsentMsg
+		if err := json.Unmarshal(env.Data, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if env.Type != protocol.MsgRemoteConsent || msg.Decision != models.RemoteConsentNoUser || msg.SessionID != "sess-nouser" {
+			t.Fatalf("unexpected control message: type=%q msg=%+v", env.Type, msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("agent did not queue no_user consent report")
+	}
+
+	select {
+	case raw := <-gotFrame:
+		var ev struct {
+			T        string `json:"t"`
+			Decision string `json:"decision"`
+			Text     string `json:"text"`
+		}
+		if err := json.Unmarshal(raw, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.T != "consent_result" || ev.Decision != models.RemoteConsentNoUser {
+			t.Fatalf("unexpected viewer frame: %+v", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("viewer did not receive no_user consent_result frame")
+	}
+}

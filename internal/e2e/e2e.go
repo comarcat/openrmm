@@ -72,6 +72,14 @@ type SessionParams struct {
 	IKPub     string `json:"ik_pub,omitempty"`
 	Exp       int64  `json:"exp,omitempty"`
 	SigDel    string `json:"sig_del,omitempty"`
+
+	// End-user approval, technician chat identity, and branding (#370).
+	RequireApproval    bool   `json:"require_approval,omitempty"`
+	ApprovalTimeoutSec int    `json:"approval_timeout_sec,omitempty"`
+	RequesterName      string `json:"requester_name,omitempty"`
+	ChatTechName       string `json:"chat_tech_name,omitempty"`
+	ChatLogoPNG        string `json:"chat_logo_png,omitempty"`
+	ConsentResultPath  string `json:"consent_result_path,omitempty"`
 }
 
 // Delegation binds an ephemeral session ECDH public key to a specific session,

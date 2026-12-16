@@ -612,7 +612,7 @@ func (s *Store) ScopeIntersectsUser(ctx context.Context, userID, scopeType, scop
 
 // ListAgentsForUser lists the agents a user may see (all when unscoped).
 func (s *Store) ListAgentsForUser(ctx context.Context, userID string) ([]models.Agent, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+agentCols+` FROM agents a WHERE `+agentVisible+`
+	rows, err := s.pool.Query(ctx, agentSelect+` WHERE `+agentVisible+`
 		ORDER BY a.created_at DESC`, scopeArg(userID))
 	if err != nil {
 		return nil, err
@@ -642,7 +642,7 @@ func (s *Store) CreateClient(ctx context.Context, name string) (*models.Client, 
 
 // ListClients returns all clients.
 func (s *Store) ListClients(ctx context.Context) ([]models.Client, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, name, created_at FROM clients ORDER BY name`)
+	rows, err := s.pool.Query(ctx, `SELECT id, name, remote_approval_required, created_at FROM clients ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -650,7 +650,7 @@ func (s *Store) ListClients(ctx context.Context) ([]models.Client, error) {
 	var out []models.Client
 	for rows.Next() {
 		var c models.Client
-		if err := rows.Scan(&c.ID, &c.Name, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.RemoteApprovalRequired, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -661,7 +661,7 @@ func (s *Store) ListClients(ctx context.Context) ([]models.Client, error) {
 // ListClientsForUser returns the clients a scoped user may see (all when
 // unscoped) — those directly scoped, or parents of the user's site/group/agent scopes.
 func (s *Store) ListClientsForUser(ctx context.Context, userID string) ([]models.Client, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, name, created_at FROM clients c WHERE
+	rows, err := s.pool.Query(ctx, `SELECT id, name, remote_approval_required, created_at FROM clients c WHERE
 		NOT EXISTS (SELECT 1 FROM user_scopes WHERE user_id=$1)
 		OR c.id IN (
 		  SELECT scope_id FROM user_scopes WHERE user_id=$1 AND scope_type='client'
@@ -676,7 +676,7 @@ func (s *Store) ListClientsForUser(ctx context.Context, userID string) ([]models
 	var out []models.Client
 	for rows.Next() {
 		var c models.Client
-		if err := rows.Scan(&c.ID, &c.Name, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.RemoteApprovalRequired, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -687,7 +687,7 @@ func (s *Store) ListClientsForUser(ctx context.Context, userID string) ([]models
 // ListSitesForUser returns the sites a scoped user may see (all when unscoped):
 // directly scoped sites, sites under a scoped client, or sites of a scoped group/agent.
 func (s *Store) ListSitesForUser(ctx context.Context, userID, clientID string) ([]models.Site, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, client_id, name, created_at FROM sites si WHERE
+	rows, err := s.pool.Query(ctx, `SELECT id, client_id, name, remote_approval_required, created_at FROM sites si WHERE
 		($2 = '' OR si.client_id = NULLIF($2, '')::uuid) AND (
 		  NOT EXISTS (SELECT 1 FROM user_scopes WHERE user_id=$1)
 		  OR si.id IN (SELECT scope_id FROM user_scopes WHERE user_id=$1 AND scope_type='site')
@@ -702,7 +702,7 @@ func (s *Store) ListSitesForUser(ctx context.Context, userID, clientID string) (
 	var out []models.Site
 	for rows.Next() {
 		var st models.Site
-		if err := rows.Scan(&st.ID, &st.ClientID, &st.Name, &st.CreatedAt); err != nil {
+		if err := rows.Scan(&st.ID, &st.ClientID, &st.Name, &st.RemoteApprovalRequired, &st.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, st)
@@ -764,9 +764,9 @@ func (s *Store) ListSites(ctx context.Context, clientID string) ([]models.Site, 
 	var rows pgx.Rows
 	var err error
 	if clientID != "" {
-		rows, err = s.pool.Query(ctx, `SELECT id, client_id, name, created_at FROM sites WHERE client_id=$1 ORDER BY name`, clientID)
+		rows, err = s.pool.Query(ctx, `SELECT id, client_id, name, remote_approval_required, created_at FROM sites WHERE client_id=$1 ORDER BY name`, clientID)
 	} else {
-		rows, err = s.pool.Query(ctx, `SELECT id, client_id, name, created_at FROM sites ORDER BY name`)
+		rows, err = s.pool.Query(ctx, `SELECT id, client_id, name, remote_approval_required, created_at FROM sites ORDER BY name`)
 	}
 	if err != nil {
 		return nil, err
@@ -775,7 +775,7 @@ func (s *Store) ListSites(ctx context.Context, clientID string) ([]models.Site, 
 	var out []models.Site
 	for rows.Next() {
 		var st models.Site
-		if err := rows.Scan(&st.ID, &st.ClientID, &st.Name, &st.CreatedAt); err != nil {
+		if err := rows.Scan(&st.ID, &st.ClientID, &st.Name, &st.RemoteApprovalRequired, &st.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, st)

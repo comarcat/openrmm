@@ -305,11 +305,20 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		var noticeSent, loggedOK bool
 		startedAt := time.Now()       // for the "time to first frame" log
 		var chat *chatLinux           // native in-session chat window (per X session)
+		var banner *bannerLinux       // subtle top-center "Remote session active" pill
 		var chatDisp, chatAuth string // active X display/auth, for reopening the chat
-		const chatTitle = "OpenRMM - Chat with technician"
+		chatOpts := chatLinuxOpts{
+			Title:     chatWindowTitle(opts.chatTechName, opts.chatLogoImg != nil),
+			TechLabel: opts.chatTechName,
+			LogoPNG:   opts.chatLogoPNG,
+			LogoImg:   opts.chatLogoImg,
+		}
 		defer func() {
 			if x != nil {
 				x.close()
+			}
+			if banner != nil {
+				banner.close()
 			}
 			if chat != nil {
 				chat.close()
@@ -373,11 +382,18 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			// Open a fresh chat window on the new X server (the old one died with
 			// the previous session). Best-effort — nil if the handshake fails.
 			chatDisp, chatAuth = disp, auth
+			if banner != nil {
+				banner.close()
+				banner = nil
+			}
+			if opts.banner {
+				banner = newBannerLinux(disp, auth)
+			}
 			if chat != nil {
 				chat.close()
 			}
 			if opts.chat {
-				chat = newChatWindowLinux(disp, auth, chatTitle, sendChat)
+				chat = newChatWindowLinux(disp, auth, chatOpts, sendChat)
 			}
 		}
 
@@ -398,7 +414,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 					if chat != nil {
 						chat.close()
 					}
-					chat = newChatWindowLinux(chatDisp, chatAuth, chatTitle, sendChat)
+					chat = newChatWindowLinux(chatDisp, chatAuth, chatOpts, sendChat)
 				}
 				if chat != nil {
 					chat.append(msg)

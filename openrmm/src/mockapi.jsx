@@ -10,7 +10,7 @@ const ROLES = { admin: 3, tech: 2, readonly: 1 };
 const DEFAULT_ROLE_PERMS = {
   readonly: ['devices.view', 'devices.remote', 'clients.view'],
   tech: ['ai_chat.use', 'mcp.use', 'alerts.view', 'alerts.manage', 'jobs.view', 'jobs.create', 'jobs.manage', 'checks.view', 'tasks.view', 'policies.view', 'scripts.view', 'patches.view', 'patches.manage', 'devices.view', 'devices.manage', 'devices.remote', 'devices.files', 'devices.terminal', 'clients.view', 'reports.view'],
-  admin: ['ai_chat.use', 'mcp.use', 'alerts.view', 'alerts.manage', 'jobs.view', 'jobs.create', 'jobs.manage', 'checks.view', 'checks.manage', 'tasks.view', 'tasks.manage', 'policies.view', 'policies.manage', 'scripts.view', 'scripts.manage', 'scripts.variables', 'patches.view', 'patches.manage', 'patches.policies.manage', 'devices.view', 'devices.manage', 'devices.delete', 'devices.remote', 'devices.files', 'devices.terminal', 'devices.remote.share', 'clients.view', 'clients.manage', 'reports.view', 'audit.view', 'settings.manage', 'enrollment.manage', 'api_tokens.manage', 'users.manage', 'users.email.manage', 'roles.manage', 'ai.autonomy.query', 'ai.autonomy.run', 'mcp.autonomy.query', 'mcp.autonomy.run', 'ai.autonomy.manage'],
+  admin: ['ai_chat.use', 'mcp.use', 'alerts.view', 'alerts.manage', 'jobs.view', 'jobs.create', 'jobs.manage', 'checks.view', 'checks.manage', 'tasks.view', 'tasks.manage', 'policies.view', 'policies.manage', 'scripts.view', 'scripts.manage', 'scripts.variables', 'patches.view', 'patches.manage', 'patches.policies.manage', 'devices.view', 'devices.manage', 'devices.delete', 'devices.remote', 'devices.files', 'devices.terminal', 'devices.remote.share', 'devices.remote.approval', 'clients.view', 'clients.manage', 'reports.view', 'audit.view', 'settings.manage', 'enrollment.manage', 'api_tokens.manage', 'users.manage', 'users.email.manage', 'roles.manage', 'ai.autonomy.query', 'ai.autonomy.run', 'mcp.autonomy.query', 'mcp.autonomy.run', 'ai.autonomy.manage'],
 };
 const PERM_ALIASES = { admin: 'settings.manage', tech: 'jobs.manage', readonly: 'devices.view' };
 const AUTH_KEY = 'rmm-ai-auth';
@@ -477,6 +477,36 @@ const api = {
   createSite(client_id, name) { return POST('/api/sites', { client_id, name }); },
   updateSite(id, name) { return PATCH('/api/sites/' + id, { name }); },
   deleteSite(id) { return DELETE('/api/sites/' + id); },
+  setRemoteApproval(scope, id, required) {
+    const seg = { client: 'clients', site: 'sites', group: 'groups', agent: 'devices' }[scope];
+    return PUT('/api/' + seg + '/' + encodeURIComponent(id) + '/remote-approval', { required });
+  },
+  async getRemoteLogoBlob() {
+    const headers = {};
+    if (session && session.token) headers.Authorization = 'Bearer ' + session.token;
+    const res = await fetch(API_BASE + '/api/config/remote-logo', { headers });
+    if (res.status === 404) return null;
+    if (!res.ok) throw apiError(res.status, await res.text());
+    return res.blob();
+  },
+  async uploadRemoteLogo(file) {
+    const headers = {};
+    if (session && session.token) headers.Authorization = 'Bearer ' + session.token;
+    const body = new FormData();
+    body.append('logo', file);
+    const res = await fetch(API_BASE + '/api/config/remote-logo', { method: 'PUT', headers, body });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (e) {}
+    if (!res.ok) throw apiError(res.status, data?.error || text || res.statusText);
+    bus.emit('config');
+    return data;
+  },
+  async deleteRemoteLogo() {
+    const data = await DELETE('/api/config/remote-logo');
+    bus.emit('config');
+    return data;
+  },
 
   /* ---- scripts ---- */
   listScripts(params) { return GET('/api/scripts' + qs(params)); },

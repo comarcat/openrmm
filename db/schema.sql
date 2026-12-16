@@ -67,7 +67,7 @@ SELECT 'admin', permission FROM (VALUES
     ('policies.view'), ('policies.manage'),
     ('scripts.view'), ('scripts.manage'),
     ('patches.view'), ('patches.manage'), ('patches.policies.manage'),
-    ('devices.view'), ('devices.manage'), ('devices.delete'), ('devices.remote'), ('devices.files'), ('devices.terminal'), ('devices.remote.share'),
+    ('devices.view'), ('devices.manage'), ('devices.delete'), ('devices.remote'), ('devices.files'), ('devices.terminal'), ('devices.remote.share'), ('devices.remote.approval'),
     ('clients.view'), ('clients.manage'),
     ('reports.view'), ('audit.view'),
     ('settings.manage'), ('enrollment.manage'), ('api_tokens.manage'), ('users.manage'), ('users.email.manage'), ('roles.manage'),
@@ -1664,3 +1664,17 @@ ALTER TABLE alert_events DROP CONSTRAINT IF EXISTS alert_events_type_valid;
 ALTER TABLE alert_events ADD CONSTRAINT alert_events_type_valid CHECK (
     event_type IN ('opened', 'occurrence', 'escalated', 'acknowledged',
                    'resolved', 'reopened', 'suppressed', 'unsuppressed', 'task_run'));
+
+-- Migration 052: hierarchical remote access approval policy and session consent tracking (#370).
+ALTER TABLE clients
+    ADD COLUMN IF NOT EXISTS remote_approval_required BOOLEAN DEFAULT NULL;
+ALTER TABLE sites
+    ADD COLUMN IF NOT EXISTS remote_approval_required BOOLEAN DEFAULT NULL;
+ALTER TABLE device_groups
+    ADD COLUMN IF NOT EXISTS remote_approval_required BOOLEAN DEFAULT NULL;
+ALTER TABLE agents
+    ADD COLUMN IF NOT EXISTS remote_approval_required BOOLEAN DEFAULT NULL;
+
+ALTER TABLE remote_sessions
+    ADD COLUMN IF NOT EXISTS require_approval BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS consent_decision TEXT NOT NULL DEFAULT '';

@@ -456,8 +456,13 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		case <-done:
 		}
 	}
+	if opts.banner {
+		openMacBanner(sessionBannerText)
+		defer closeMacBanner()
+	}
 	if opts.chat {
-		openMacChat(func(text string) { sendJSON(map[string]any{"t": "chat", "from": "user", "text": text}) }, sessionAccount())
+		title := chatWindowTitle(opts.chatTechName, opts.chatLogoImg != nil)
+		openMacChat(func(text string) { sendJSON(map[string]any{"t": "chat", "from": "user", "text": text}) }, sessionAccount(), opts.chatTechName, title, opts.chatLogoPNG)
 		defer closeMacChat()
 	}
 	// Asked before the first frame is captured: a grant given now applies to the

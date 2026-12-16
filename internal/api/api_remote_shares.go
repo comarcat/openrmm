@@ -348,10 +348,11 @@ func (s *Server) guestAccessEnabled(ctx context.Context) bool {
 	return err == nil && eff.RemoteGuestAccess
 }
 
-// sponsorOnDevice reports whether a technician has a desktop session open on
-// a device right now. Accepting a guest, and every guest connection, need one.
+// sponsorOnDevice reports whether a technician has an approved desktop session
+// open on a device right now. Accepting a guest, and every guest connection,
+// need one so a guest can never connect before the end user approves access.
 func (s *Server) sponsorOnDevice(agentID, sponsor string) bool {
-	return len(s.presence.ForUser(agentID, sponsor, "native")) > 0
+	return len(s.presence.ForUserApproved(agentID, sponsor, "native")) > 0
 }
 
 // sponsorStillAllowed rechecks the technician behind a share: still enabled,
@@ -686,7 +687,7 @@ func (s *Server) decideRemoteShare(accept bool) http.HandlerFunc {
 				writeErr(w, http.StatusForbidden, err.Error())
 				return
 			}
-			viewers := s.presence.ForUser(sh.AgentID, principal, "native")
+			viewers := s.presence.ForUserApproved(sh.AgentID, principal, "native")
 			if len(viewers) == 0 {
 				writeCodedErr(w, http.StatusConflict, "sponsor_session_required", "open your own remote session on this device to let the guest in")
 				return
@@ -767,7 +768,7 @@ func (s *Server) setRemoteShareChatKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, err.Error())
 		return
 	}
-	viewers := s.presence.ForUser(sh.AgentID, principal, "native")
+	viewers := s.presence.ForUserApproved(sh.AgentID, principal, "native")
 	if len(viewers) == 0 || !viewers[0].E2E || sh.GuestPublicKey == "" || sh.GuestSignKey == "" || sh.RedeemCount != in.RedeemCount {
 		writeErr(w, http.StatusConflict, "the encrypted guest request is no longer active")
 		return
@@ -986,7 +987,7 @@ func (s *Server) guestSession(w http.ResponseWriter, r *http.Request) {
 		writeCodedErr(w, http.StatusConflict, "share_ended", err.Error())
 		return
 	}
-	viewers := s.presence.ForUser(sh.AgentID, sh.CreatedBy, "native")
+	viewers := s.presence.ForUserApproved(sh.AgentID, sh.CreatedBy, "native")
 	if len(viewers) == 0 {
 		writeCodedErr(w, http.StatusConflict, "sponsor_absent", "the technician is not in a session on the device right now")
 		return

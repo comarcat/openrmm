@@ -60,6 +60,68 @@ func embeddedIcon() []uint32 {
 	return netWMIcon(pngs)
 }
 
+func embeddedLogoImage() *image.NRGBA {
+	b, err := iconFS.ReadFile("icon/openrmm-32.png")
+	if err != nil {
+		return nil
+	}
+	img, err := png.Decode(bytes.NewReader(b))
+	if err != nil {
+		return nil
+	}
+	bounds := img.Bounds()
+	n := image.NewNRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+	draw.Draw(n, n.Bounds(), img, bounds.Min, draw.Src)
+	return n
+}
+
+// putImageNRGBA builds a core X11 PutImage (ZPixmap) request rendering img
+// alpha-composited onto bgRGB (0x00RRGGBB) at (x, y). Only supports 24/32-bit
+// true-color root depths (standard on every modern X11 desktop).
+func putImageNRGBA(win, gc uint32, depth byte, x, y int, img *image.NRGBA, bgRGB uint32) []byte {
+	if img == nil || (depth != 24 && depth != 32) {
+		return nil
+	}
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	if w <= 0 || h <= 0 {
+		return nil
+	}
+	body := 24 + 4*w*h
+	if body/4 > 65535 {
+		return nil
+	}
+	bgR := uint32((bgRGB >> 16) & 0xFF)
+	bgG := uint32((bgRGB >> 8) & 0xFF)
+	bgB := uint32(bgRGB & 0xFF)
+
+	req := make([]byte, body)
+	req[0] = 72 // opPutImage
+	req[1] = 2  // ZPixmap
+	le.PutUint16(req[2:], uint16(body/4))
+	le.PutUint32(req[4:], win)
+	le.PutUint32(req[8:], gc)
+	le.PutUint16(req[12:], uint16(w))
+	le.PutUint16(req[14:], uint16(h))
+	le.PutUint16(req[16:], uint16(int16(x)))
+	le.PutUint16(req[18:], uint16(int16(y)))
+	req[20] = 0 // left-pad
+	req[21] = depth
+	off := 24
+	for i := 0; i < w*h; i++ {
+		sr := uint32(img.Pix[i*4+0])
+		sg := uint32(img.Pix[i*4+1])
+		sb := uint32(img.Pix[i*4+2])
+		sa := uint32(img.Pix[i*4+3])
+		inv := 255 - sa
+		req[off+0] = byte((sb*sa + bgB*inv + 127) / 255)
+		req[off+1] = byte((sg*sa + bgG*inv + 127) / 255)
+		req[off+2] = byte((sr*sa + bgR*inv + 127) / 255)
+		req[off+3] = 0xFF
+		off += 4
+	}
+	return req
+}
+
 // changePropCardinals replaces a window property with a CARDINAL[] value.
 func changePropCardinals(win, prop uint32, vals []uint32) []byte {
 	body := 24 + 4*len(vals)

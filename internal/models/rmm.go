@@ -183,25 +183,28 @@ type APITokenInfo struct {
 // DeviceGroup is a department under a site (Company > Site > Department).
 // SiteID binds it to the hierarchy so a group never spans companies/sites.
 type DeviceGroup struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	SiteID    *string   `json:"site_id,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                     string    `json:"id"`
+	Name                   string    `json:"name"`
+	SiteID                 *string   `json:"site_id,omitempty"`
+	RemoteApprovalRequired *bool     `json:"remote_approval_required"`
+	CreatedAt              time.Time `json:"created_at"`
 }
 
 // Client is the top of the org hierarchy (Client -> Site -> Agent).
 type Client struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                     string    `json:"id"`
+	Name                   string    `json:"name"`
+	RemoteApprovalRequired *bool     `json:"remote_approval_required"`
+	CreatedAt              time.Time `json:"created_at"`
 }
 
 // Site belongs to a client and groups agents.
 type Site struct {
-	ID        string    `json:"id"`
-	ClientID  string    `json:"client_id"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
+	ID                     string    `json:"id"`
+	ClientID               string    `json:"client_id"`
+	Name                   string    `json:"name"`
+	RemoteApprovalRequired *bool     `json:"remote_approval_required"`
+	CreatedAt              time.Time `json:"created_at"`
 }
 
 // DeviceOperation is a request to move or delete several devices at once,

@@ -89,7 +89,7 @@ func (s *Store) CreateGroup(ctx context.Context, name string, siteID *string) (*
 // GetGroup fetches one device group.
 func (s *Store) GetGroup(ctx context.Context, id string) (*models.DeviceGroup, error) {
 	var g models.DeviceGroup
-	err := s.pool.QueryRow(ctx, `SELECT id, name, site_id, created_at FROM device_groups WHERE id=$1`, id).Scan(&g.ID, &g.Name, &g.SiteID, &g.CreatedAt)
+	err := s.pool.QueryRow(ctx, `SELECT id, name, site_id, remote_approval_required, created_at FROM device_groups WHERE id=$1`, id).Scan(&g.ID, &g.Name, &g.SiteID, &g.RemoteApprovalRequired, &g.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -101,7 +101,7 @@ func (s *Store) GetGroup(ctx context.Context, id string) (*models.DeviceGroup, e
 
 // ListGroups returns all device groups (departments).
 func (s *Store) ListGroups(ctx context.Context) ([]models.DeviceGroup, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, name, site_id, created_at FROM device_groups ORDER BY name`)
+	rows, err := s.pool.Query(ctx, `SELECT id, name, site_id, remote_approval_required, created_at FROM device_groups ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +109,7 @@ func (s *Store) ListGroups(ctx context.Context) ([]models.DeviceGroup, error) {
 	var out []models.DeviceGroup
 	for rows.Next() {
 		var g models.DeviceGroup
-		if err := rows.Scan(&g.ID, &g.Name, &g.SiteID, &g.CreatedAt); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.SiteID, &g.RemoteApprovalRequired, &g.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -121,7 +121,7 @@ func (s *Store) ListGroups(ctx context.Context) ([]models.DeviceGroup, error) {
 // with no scope rows sees all departments; otherwise a department is visible if
 // it is directly scoped, under a scoped site/client, or contains a scoped agent.
 func (s *Store) ListGroupsForUser(ctx context.Context, userID string) ([]models.DeviceGroup, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, name, site_id, created_at FROM device_groups g WHERE
+	rows, err := s.pool.Query(ctx, `SELECT id, name, site_id, remote_approval_required, created_at FROM device_groups g WHERE
 		NOT EXISTS (SELECT 1 FROM user_scopes WHERE user_id=$1)
 		OR g.id IN (SELECT scope_id FROM user_scopes WHERE user_id=$1 AND scope_type='group')
 		OR g.site_id IN (SELECT scope_id FROM user_scopes WHERE user_id=$1 AND scope_type='site')
@@ -141,7 +141,7 @@ func (s *Store) ListGroupsForUser(ctx context.Context, userID string) ([]models.
 	var out []models.DeviceGroup
 	for rows.Next() {
 		var g models.DeviceGroup
-		if err := rows.Scan(&g.ID, &g.Name, &g.SiteID, &g.CreatedAt); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.SiteID, &g.RemoteApprovalRequired, &g.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
@@ -207,8 +207,8 @@ func (s *Store) ClientForAgents(ctx context.Context, agentIDs []string) (map[str
 func (s *Store) RenameGroup(ctx context.Context, id, name string) (*models.DeviceGroup, error) {
 	var g models.DeviceGroup
 	err := s.pool.QueryRow(ctx,
-		`UPDATE device_groups SET name=$2 WHERE id=$1 RETURNING id, name, site_id, created_at`,
-		id, name).Scan(&g.ID, &g.Name, &g.SiteID, &g.CreatedAt)
+		`UPDATE device_groups SET name=$2 WHERE id=$1 RETURNING id, name, site_id, remote_approval_required, created_at`,
+		id, name).Scan(&g.ID, &g.Name, &g.SiteID, &g.RemoteApprovalRequired, &g.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

@@ -398,6 +398,7 @@ func (a *agent) handshake(conn *websocket.Conn) error {
 		Version:         agentVersion,
 		DevicePublicKey: pubKey,
 		DeviceKeyStatus: keyStatus,
+		ChatLogoSHA256:  a.cachedChatLogoSHA(),
 	}
 	if st.AgentID != "" && st.AgentToken != "" {
 		reg.AgentID = st.AgentID
@@ -902,7 +903,8 @@ func (a *agent) telemetryLoop(done <-chan struct{}) {
 			return
 		case <-hb.C:
 			user := loggedInUser()
-			a.queue(protocol.MsgHeartbeat, protocol.HeartbeatMsg{LoggedInUser: &user, Reboot: collectRebootStatus()})
+			logoSHA := a.cachedChatLogoSHA()
+			a.queue(protocol.MsgHeartbeat, protocol.HeartbeatMsg{LoggedInUser: &user, Reboot: collectRebootStatus(), ChatLogoSHA256: &logoSHA})
 			a.flushOutbox() // retry any results still waiting for an ack
 			a.flushCredentialRotationCancellation()
 		case <-inv.C:

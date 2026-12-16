@@ -61,6 +61,64 @@ const MinAgentVersionScriptVars = "0.11.0"
 // so the server withholds check built-ins from agents below this version.
 const MinAgentVersionCheckVars = "0.14.0"
 
+// MinAgentVersionRemoteApproval is the first agent that enforces end-user
+// remote access approval fail-closed (checking live interactive user presence,
+// verifying the sidecar version, and reporting tamper-proof consent outcomes).
+const MinAgentVersionRemoteApproval = "0.15.0"
+
+// DefaultRemoteApprovalTimeoutSec is how long a remote access approval prompt
+// waits for the end user before automatically denying the session (10 minutes).
+const DefaultRemoteApprovalTimeoutSec = 600
+
+// Remote consent outcomes reported by the endpoint agent over /ws/agent.
+const (
+	RemoteConsentApproved    = "approved"
+	RemoteConsentDenied      = "denied"
+	RemoteConsentTimeout     = "timeout"
+	RemoteConsentNoUser      = "no_user"
+	RemoteConsentUnsupported = "unsupported"
+)
+
+// ValidRemoteConsentDecision reports whether decision is a known consent outcome.
+func ValidRemoteConsentDecision(decision string) bool {
+	switch decision {
+	case RemoteConsentApproved, RemoteConsentDenied, RemoteConsentTimeout, RemoteConsentNoUser, RemoteConsentUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// CleanRemoteDisplayName normalizes a technician or requester name for display
+// in native endpoint prompts and chat windows: single line, no control
+// characters, trimmed, and bounded to 60 runes.
+func CleanRemoteDisplayName(s string) string {
+	var b strings.Builder
+	lastSpace := false
+	n := 0
+	for _, r := range strings.TrimSpace(s) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == '\u202e' || r == '\u202d' || r == '\u202a' || r == '\u202b' || r == '\u202c' || r == '\u2066' || r == '\u2067' || r == '\u2068' || r == '\u2069' {
+			continue
+		}
+		if r == ' ' || r == '\u00a0' {
+			if lastSpace || n == 0 {
+				continue
+			}
+			lastSpace = true
+			b.WriteByte(' ')
+			n++
+		} else {
+			lastSpace = false
+			b.WriteRune(r)
+			n++
+		}
+		if n >= 60 {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // Supported script shells.
 const (
 	ShellBash       = "bash"
@@ -220,6 +278,14 @@ type Agent struct {
 	// that remembered the previous key can show who approved the new one.
 	DeviceKeyChangedAt *time.Time `json:"device_key_changed_at,omitempty"`
 	DeviceKeyChangedBy string     `json:"device_key_changed_by,omitempty"`
+	// RemoteApprovalRequired is this device's explicit remote-access approval
+	// override (nil = inherit from department -> site -> client -> false).
+	RemoteApprovalRequired *bool `json:"remote_approval_required"`
+	// EffectiveRemoteApproval is the resolved policy currently in effect.
+	EffectiveRemoteApproval bool `json:"effective_remote_approval"`
+	// RemoteApprovalSource identifies which hierarchy level decided
+	// EffectiveRemoteApproval: "agent", "group", "site", "client", or "default".
+	RemoteApprovalSource string `json:"remote_approval_source,omitempty"`
 }
 
 // Device identity key issues (Agent.DeviceKeyIssue).
@@ -415,6 +481,9 @@ type RemoteSession struct {
 	// DevicePublicKey carries the agent's pinned P-256 key when brokered.
 	E2E             bool   `json:"e2e"`
 	DevicePublicKey string `json:"device_public_key,omitempty"`
+	// RequireApproval reports whether the endpoint must obtain end-user
+	// approval before starting screen capture or input injection.
+	RequireApproval bool `json:"require_approval,omitempty"`
 	// MatchedBy says how an external provider finds the device: "node" (a
 	// linked id) or "hostname" (a name another computer could share). It is
 	// recorded in the remote.start audit entry and not stored with the session.

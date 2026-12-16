@@ -6,6 +6,14 @@ tag.
 
 ## [Unreleased]
 
+### Added
+
+- **End-user remote access approval, active session indicator, and chat branding.**
+  - Added a dedicated `devices.remote.approval` permission (granted only to the built-in `admin` role by default) and hierarchical tri-state remote desktop approval (`agent → department → site → client → false`, off by default), configurable from Clients & Sites and Device Detail (`PUT /api/{clients|sites|groups|devices}/{id}/remote-approval`).
+  - Approval-gated native desktop sessions fail closed when no interactive user is signed in (`no_user`) or when the endpoint runs an agent `< 0.15.0` or sidecar `< 0.20.0`, block all capture/clipboard/file/input traffic until the local user clicks **Allow** (10-minute countdown with automatic denial and English timeout message when unanswered), prevent guests from joining while approval is pending, and record tamper-proof `remote.consent` entries from `/ws/agent` (migration `052_remote_approval_and_branding.sql`).
+  - Added a subtle, click-through top-center dark pill (`Remote session active`) on Windows, macOS, and Linux during active native technician desktop sessions, visible both locally and in the technician's stream.
+  - Added global Admin settings under **Configuration → Remote access → Native** to display the technician's account username in the remote session chat (`remote.show_technician_name`) and upload a custom company PNG/JPEG logo (`PUT/GET/DELETE /api/config/remote-logo`, normalized to ≤ 64×64 PNG and cached by SHA-256 outside the macOS `.app` bundle, falling back to OpenRMM default).
+
 ## [0.14.1] - 2026-12-14
 
 ### Added

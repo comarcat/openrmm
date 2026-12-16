@@ -369,3 +369,50 @@ func writeSessionParamsFile(path, uid string, sp e2e.SessionParams) error {
 	}
 	return nil
 }
+
+// createConsentResultFile pre-creates an empty 0600 file owned by the console
+// user inside the root-owned 0755 sessionJobDir so the macOS LaunchAgent
+// sidecar can write its one-shot consent outcome and the root daemon can read
+// and remove it without ever writing inside the signed .app bundle.
+func createConsentResultFile(baseDir string) (string, func(), error) {
+	dir := baseDir
+	var uid string
+	if os.Geteuid() == 0 {
+		var err error
+		uid, err = consoleUID()
+		if err != nil {
+			return "", func() {}, err
+		}
+		dir = sessionJobDir()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", func() {}, err
+		}
+		_ = os.Chown(dir, 0, 0)
+		_ = os.Chmod(dir, 0o755)
+	}
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", func() {}, err
+	}
+	path := filepath.Join(dir, "consent-"+hex.EncodeToString(id[:])+".json")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", func() {}, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", func() {}, err
+	}
+	if uid != "" {
+		n, err := strconv.Atoi(uid)
+		if err != nil {
+			_ = os.Remove(path)
+			return "", func() {}, err
+		}
+		if err := os.Chown(path, n, -1); err != nil {
+			_ = os.Remove(path)
+			return "", func() {}, err
+		}
+	}
+	return path, func() { _ = os.Remove(path) }, nil
+}

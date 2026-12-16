@@ -59,6 +59,11 @@ const (
 	// devices.remote: the invitation is accepted from the technician's own
 	// session, which supervises the guest for as long as it lasts.
 	PermDevicesRemoteShare = "devices.remote.share"
+	// PermDevicesRemoteApproval governs who may require or exempt end-user
+	// approval for remote desktop sessions on clients, sites, departments, and
+	// devices. Deliberately separate from devices.remote, devices.manage, and
+	// clients.manage so a technician cannot disable approval before connecting.
+	PermDevicesRemoteApproval = "devices.remote.approval"
 
 	PermClientsView   = "clients.view"
 	PermClientsManage = "clients.manage"
@@ -129,6 +134,7 @@ func PermissionCatalog() []Permission {
 		{PermDevicesFiles, "File transfer", "Open device file transfer sessions.", "Devices"},
 		{PermDevicesTerminal, "Terminal", "Open elevated terminal sessions.", "Devices"},
 		{PermDevicesRemoteShare, "Share remote access", "Invite a guest without an account to a device's screen, from your own remote session.", "Devices"},
+		{PermDevicesRemoteApproval, "Manage remote access approval", "Require or exempt end-user approval for remote desktop sessions on clients, sites, departments, and devices.", "Devices"},
 		{PermClientsView, "View clients & sites", "List clients, sites, and departments.", "Clients & Sites"},
 		{PermClientsManage, "Manage clients & sites", "Create, rename, delete, and assign clients, sites, and departments.", "Clients & Sites"},
 		{PermReportsView, "View reports", "Open inventory and compliance reports.", "Reports"},
@@ -184,7 +190,7 @@ func DefaultRolePermissions(role string) []string {
 			PermPoliciesView, PermPoliciesManage,
 			PermScriptsView, PermScriptsManage, PermScriptsVariables,
 			PermPatchesView, PermPatchesManage, PermPatchPoliciesManage,
-			PermDevicesView, PermDevicesManage, PermDevicesDelete, PermDevicesRemote, PermDevicesFiles, PermDevicesTerminal, PermDevicesRemoteShare,
+			PermDevicesView, PermDevicesManage, PermDevicesDelete, PermDevicesRemote, PermDevicesFiles, PermDevicesTerminal, PermDevicesRemoteShare, PermDevicesRemoteApproval,
 			PermClientsView, PermClientsManage,
 			PermReportsView,
 			PermAuditView,

@@ -476,12 +476,20 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			s.sendJSON(map[string]any{"t": "clip", "text": text})
 		}, s.done)
 	}
+	var banner *sessionBanner
+	if opts.banner {
+		banner = openSessionBanner()
+	}
 	if opts.chat {
-		s.chat = newChatWindow("OpenRMM — Chat with technician", func(text string) {
+		title := chatWindowTitle(opts.chatTechName, opts.chatLogoImg != nil)
+		s.chat = newChatWindowWithBranding(title, opts.chatTechName, opts.chatLogoImg, func(text string) {
 			s.sendJSON(map[string]any{"t": "chat", "from": "user", "text": text})
 		})
 	}
 	defer func() {
+		if banner != nil {
+			banner.close()
+		}
 		if s.chat != nil {
 			s.chat.close()
 		}

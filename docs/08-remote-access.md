@@ -1069,3 +1069,61 @@ every such session would fail. Saving the configuration refuses both choosing
 RustDesk as the default while it is off and turning it off while it is the
 default; pick another default in the same save. RustDesk also needs its client
 installed on each device, which OpenRMM does not do.
+
+## End-user approval, active session indicator, and chat branding (#370)
+
+### Hierarchical remote access approval
+
+Native remote desktop sessions can require explicit end-user approval before
+screen capture, clipboard mirroring, file transfer, UAC switching, or input
+injection start.
+
+- **Off by default** on all devices.
+- **Tri-state inheritance (`agent → department → site → client → false`):**
+  an operator holding `devices.remote.approval` (granted only to the built-in
+  `admin` role by default, separate from `devices.remote`, `devices.manage`,
+  and `clients.manage`) can set `Required`, `Not required`, or `Inherit` at the
+  client, site, department, or device level via
+  `PUT /api/{clients|sites|groups|devices}/{id}/remote-approval`.
+- **Fail-closed guarantees:**
+  - When a device resolves to `effective_remote_approval = true`, agents older
+    than `0.15.0` are refused by the server with `409`
+    (`remote_approval_agent_update_required`), and sidecars older than `0.20.0`
+    are refused by the agent (`unsupported`).
+  - If no interactive user is signed in on the endpoint, the agent denies the
+    request immediately (`no_user`).
+  - The native approval prompt (**Allow** / **Deny**, defaulting to **Deny** on
+    `Escape` or window close) waits up to **10 minutes (600 seconds)** with a
+    visible countdown and 20-second keepalive frames. If there is no response,
+    the request times out automatically (`timeout`) and reports
+    `"No response from the user. Remote access request timed out."` to the
+    technician.
+  - Guest links (`remote_shares`) continue to require explicit approval from
+    the sponsoring technician and cannot join while the technician's session is
+    still awaiting end-user approval.
+  - Consent outcomes (`approved`, `denied`, `timeout`, `no_user`,
+    `unsupported`) are reported by the authenticated endpoint agent over
+    `/ws/agent` (`remote_consent`) and recorded once in the append-only audit
+    log (`remote.consent`).
+
+### Active session indicator
+
+Whenever a native technician desktop session is active (after approval, if
+required), `rmm-remote` displays a subtle dark rounded top-center pill reading
+`Remote session active` on Windows, macOS, and Linux. The pill is
+click-through, does not steal focus, and remains visible both on the local
+display and in the technician's stream.
+
+### Technician name and company logo in remote session chat
+
+In **Users & Settings → Configuration → Remote access → Native**:
+
+- **Require technician name in remote session chat** (`remote.show_technician_name`):
+  when enabled, the endpoint chat window labels the technician's messages with
+  their OpenRMM account `username` instead of `Technician`.
+- **Remote session chat logo** (`PUT/GET/DELETE /api/config/remote-logo`):
+  administrators can upload a PNG or JPEG company logo (up to 512 KB). The
+  server validates image dimensions before pixel allocation, resizes the image
+  to fit within `64×64` preserving aspect ratio, and re-encodes it strictly as
+  pure PNG (≤ 32 KB). Agents cache the logo by SHA-256 outside the signed macOS
+  `.app` bundle; removing the logo restores the default OpenRMM icon.

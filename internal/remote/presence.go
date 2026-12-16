@@ -31,12 +31,13 @@ type Presence struct {
 // console can say "file transfer" rather than implying somebody is watching the
 // screen.
 type Viewer struct {
-	SessionID string    `json:"session_id"`
-	AgentID   string    `json:"agent_id"`
-	User      string    `json:"user"`
-	Kind      string    `json:"kind"`
-	Since     time.Time `json:"since"`
-	E2E       bool      `json:"-"`
+	SessionID       string    `json:"session_id"`
+	AgentID         string    `json:"agent_id"`
+	User            string    `json:"user"`
+	Kind            string    `json:"kind"`
+	Since           time.Time `json:"since"`
+	E2E             bool      `json:"-"`
+	PendingApproval bool      `json:"pending_approval,omitempty"`
 }
 
 func NewPresence() *Presence {
@@ -113,6 +114,44 @@ func (p *Presence) ForUser(agentID, user, kind string) []Viewer {
 		}
 	}
 	return out
+}
+
+// ForUserApproved lists one operator's attachments of one kind to one endpoint
+// that are no longer waiting for end-user remote access approval.
+func (p *Presence) ForUserApproved(agentID, user, kind string) []Viewer {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := []Viewer{}
+	for _, v := range sorted(p.viewers[agentID]) {
+		if v.User == user && v.Kind == kind && !v.PendingApproval {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// MarkApproved clears PendingApproval on a live viewer session once the
+// authenticated endpoint agent reports that the end user clicked Allow.
+func (p *Presence) MarkApproved(agentID, sessionID string) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sessions := p.viewers[agentID]
+	if sessions == nil {
+		return false
+	}
+	v, ok := sessions[sessionID]
+	if !ok {
+		return false
+	}
+	v.PendingApproval = false
+	sessions[sessionID] = v
+	return true
 }
 
 // Session returns the viewer attached to one session of an endpoint.

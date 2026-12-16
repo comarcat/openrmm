@@ -112,7 +112,8 @@ func scanAgent(row pgx.Row) (*models.Agent, error) {
 		&a.DeviceKeyIssueIP, &a.DeviceKeyIssueVersion, &a.DeviceKeyIssueCount, &a.DeviceKeyChangedAt, &a.DeviceKeyChangedBy,
 		&a.ReportedHostname, &a.ComputerName,
 		&a.RebootPending, &a.RebootStatus, &a.RebootReason, &a.RebootCheckedAt, &a.RebootPendingSince,
-		&a.RebootRequestedAt, &a.RebootObservedAt, &rebootFresh)
+		&a.RebootRequestedAt, &a.RebootObservedAt, &rebootFresh,
+		&a.RemoteApprovalRequired, &a.EffectiveRemoteApproval, &a.RemoteApprovalSource)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -124,7 +125,9 @@ func scanAgent(row pgx.Row) (*models.Agent, error) {
 	return &a, nil
 }
 
-const agentCols = `id, hostname, description, note, os, arch, version, status, site_id, group_id, tags, mesh_id, last_seen, revoked_at, created_at, enroll_token_id, monitoring_scope_since, os_role, role_override, logged_in_user, logged_in_user_since, last_logged_in_user, last_logged_in_user_at, last_boot_at, device_public_key, device_key_issue, pending_device_public_key, device_key_issue_since, device_key_issue_seen_at, device_key_issue_ip, device_key_issue_version, device_key_issue_count, device_key_changed_at, device_key_changed_by, reported_hostname, computer_name, reboot_pending, reboot_status, reboot_reason, reboot_checked_at, reboot_pending_since, reboot_requested_at, reboot_observed_at, (status = 'online' AND reboot_checked_at IS NOT NULL AND reboot_checked_at > now() - interval '2 minutes')`
+const agentCols = `a.id, a.hostname, a.description, a.note, a.os, a.arch, a.version, a.status, a.site_id, a.group_id, a.tags, a.mesh_id, a.last_seen, a.revoked_at, a.created_at, a.enroll_token_id, a.monitoring_scope_since, a.os_role, a.role_override, a.logged_in_user, a.logged_in_user_since, a.last_logged_in_user, a.last_logged_in_user_at, a.last_boot_at, a.device_public_key, a.device_key_issue, a.pending_device_public_key, a.device_key_issue_since, a.device_key_issue_seen_at, a.device_key_issue_ip, a.device_key_issue_version, a.device_key_issue_count, a.device_key_changed_at, a.device_key_changed_by, a.reported_hostname, a.computer_name, a.reboot_pending, a.reboot_status, a.reboot_reason, a.reboot_checked_at, a.reboot_pending_since, a.reboot_requested_at, a.reboot_observed_at, (a.status = 'online' AND a.reboot_checked_at IS NOT NULL AND a.reboot_checked_at > now() - interval '2 minutes'), a.remote_approval_required, COALESCE(a.remote_approval_required, _rg.remote_approval_required, _rs.remote_approval_required, _rc.remote_approval_required, FALSE), CASE WHEN a.remote_approval_required IS NOT NULL THEN 'agent' WHEN _rg.remote_approval_required IS NOT NULL THEN 'group' WHEN _rs.remote_approval_required IS NOT NULL THEN 'site' WHEN _rc.remote_approval_required IS NOT NULL THEN 'client' ELSE 'default' END`
+
+const agentSelect = `SELECT ` + agentCols + ` FROM agents a LEFT JOIN device_groups _rg ON _rg.id = a.group_id LEFT JOIN sites _rs ON _rs.id = a.site_id LEFT JOIN clients _rc ON _rc.id = _rs.client_id`
 
 // SetAgentMeta updates the operator-editable identification fields: description
 // (shown in the device list) and note (a private observation, detail-only).
@@ -135,7 +138,7 @@ func (s *Store) SetAgentMeta(ctx context.Context, id, description, note string) 
 
 // GetAgent fetches one agent by id.
 func (s *Store) GetAgent(ctx context.Context, id string) (*models.Agent, error) {
-	return scanAgent(s.pool.QueryRow(ctx, `SELECT `+agentCols+` FROM agents WHERE id=$1`, id))
+	return scanAgent(s.pool.QueryRow(ctx, agentSelect+` WHERE a.id=$1`, id))
 }
 
 // GetAgentTokenHash returns the stored token hash for agent auth.
@@ -238,7 +241,7 @@ func (s *Store) ConfirmAgentCredentialRotationCancellation(ctx context.Context, 
 
 // ListAgents returns all agents, newest first.
 func (s *Store) ListAgents(ctx context.Context) ([]models.Agent, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+agentCols+` FROM agents ORDER BY created_at DESC`)
+	rows, err := s.pool.Query(ctx, agentSelect+` ORDER BY a.created_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -261,9 +264,9 @@ func (s *Store) SearchAgents(ctx context.Context, q string, limit int) ([]models
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+agentCols+` FROM agents
-		 WHERE hostname ILIKE '%' || $1 || '%' OR reported_hostname ILIKE '%' || $1 || '%' OR computer_name ILIKE '%' || $1 || '%'
-		 ORDER BY hostname LIMIT $2`, q, limit)
+	rows, err := s.pool.Query(ctx, agentSelect+`
+		 WHERE a.hostname ILIKE '%' || $1 || '%' OR a.reported_hostname ILIKE '%' || $1 || '%' OR a.computer_name ILIKE '%' || $1 || '%'
+		 ORDER BY a.hostname LIMIT $2`, q, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +284,7 @@ func (s *Store) SearchAgents(ctx context.Context, q string, limit int) ([]models
 
 // ListAgentsBySite lists the agents in one site (for the scope tree's lazy load).
 func (s *Store) ListAgentsBySite(ctx context.Context, siteID string) ([]models.Agent, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+agentCols+` FROM agents WHERE site_id=$1 ORDER BY hostname`, siteID)
+	rows, err := s.pool.Query(ctx, agentSelect+` WHERE a.site_id=$1 ORDER BY a.hostname`, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +302,7 @@ func (s *Store) ListAgentsBySite(ctx context.Context, siteID string) ([]models.A
 
 // ListAgentsByGroup returns the agents in a device group.
 func (s *Store) ListAgentsByGroup(ctx context.Context, groupID string) ([]models.Agent, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+agentCols+` FROM agents WHERE group_id=$1 ORDER BY hostname`, groupID)
+	rows, err := s.pool.Query(ctx, agentSelect+` WHERE a.group_id=$1 ORDER BY a.hostname`, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -855,10 +858,10 @@ func (s *Store) GetInventory(ctx context.Context, agentID string) (*models.Inven
 func (s *Store) CreateRemoteSession(ctx context.Context, rs *models.RemoteSession) error {
 	rs.ID = newID()
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO remote_sessions (id, agent_id, provider, status, token, connect_url, created_by, expires_at, viewer_ticket_hash, agent_ticket_hash, e2e)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		`INSERT INTO remote_sessions (id, agent_id, provider, status, token, connect_url, created_by, expires_at, viewer_ticket_hash, agent_ticket_hash, e2e, require_approval)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
 		rs.ID, rs.AgentID, rs.Provider, rs.Status, rs.Token, rs.ConnectURL, rs.CreatedBy, rs.ExpiresAt,
-		hashIfSet(rs.ViewerTicket), hashIfSet(rs.AgentTicket), rs.E2E)
+		hashIfSet(rs.ViewerTicket), hashIfSet(rs.AgentTicket), rs.E2E, rs.RequireApproval)
 	return err
 }
 
@@ -873,7 +876,7 @@ func hashIfSet(token string) *string {
 func scanRemoteSession(row pgx.Row) (*models.RemoteSession, error) {
 	var rs models.RemoteSession
 	err := row.Scan(&rs.ID, &rs.AgentID, &rs.Provider, &rs.Status, &rs.Token, &rs.ConnectURL,
-		&rs.CreatedBy, &rs.CreatedAt, &rs.ExpiresAt, &rs.E2E)
+		&rs.CreatedBy, &rs.CreatedAt, &rs.ExpiresAt, &rs.E2E, &rs.RequireApproval)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -883,7 +886,7 @@ func scanRemoteSession(row pgx.Row) (*models.RemoteSession, error) {
 	return &rs, nil
 }
 
-const remoteSessionCols = `id, agent_id, provider, status, token, connect_url, created_by, created_at, expires_at, e2e`
+const remoteSessionCols = `id, agent_id, provider, status, token, connect_url, created_by, created_at, expires_at, e2e, require_approval`
 
 // GetRemoteSessionForAuthorization returns non-secret session metadata used to
 // revalidate a viewer's current permission and device scope before ticket use.

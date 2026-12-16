@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import vm from 'node:vm';
+import { transformSync } from 'esbuild';
+
+const devicesSrc = await readFile(new URL('../src/screens-devices.jsx', import.meta.url), 'utf8');
+const rmm2Src = await readFile(new URL('../src/screens-rmm2.jsx', import.meta.url), 'utf8');
+
+test('DeviceRemoteApproval shows read-only status without devices.remote.approval and saves tri-state overrides with it', async () => {
+  const code = devicesSrc.slice(
+    devicesSrc.indexOf('function DeviceRemoteApproval('),
+    devicesSrc.indexOf('function DeviceDetail('),
+  );
+  const calls = [];
+  const emitted = [];
+  const sandbox = {
+    React: {
+      createElement(type, props, ...children) {
+        return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children };
+      },
+    },
+    useState: (v) => [v, () => {}],
+    useToast: () => ({ success() {}, error() {} }),
+    api: {
+      async setRemoteApproval(scope, id, required) {
+        calls.push({ scope, id, required });
+      },
+    },
+    window: { dataBus: { emit: (k) => emitted.push(k) } },
+    t: (k) => k,
+    tEnum: (p, v) => `${p}.${v}`,
+    cx: (...v) => v.filter(Boolean).join(' '),
+    Select: 'Select',
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox);
+
+  const find = (node, fn, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (fn(node)) out.push(node);
+    (node.children || []).flat(Infinity).forEach((c) => find(c, fn, out));
+    return out;
+  };
+
+  const device = {
+    id: 'dev-1',
+    site_id: 'site-1',
+    group_id: 'grp-1',
+    remote_approval_required: null,
+    effective_remote_approval: true,
+    remote_approval_source: 'client',
+  };
+  const clients = [{ id: 'cli-1', remote_approval_required: true }];
+  const sites = [{ id: 'site-1', client_id: 'cli-1', remote_approval_required: null }];
+  const groups = [{ id: 'grp-1', site_id: 'site-1', remote_approval_required: null }];
+
+  // Read-only technician sees effective state and source, with no Select control.
+  const roTree = sandbox.DeviceRemoteApproval({ device, sites, clients, groups, canEdit: false });
+  assert.equal(find(roTree, (n) => n.type === 'Select').length, 0);
+
+  // Admin / perm holder gets the tri-state selector showing inherited Required.
+  const rwTree = sandbox.DeviceRemoteApproval({ device, sites, clients, groups, canEdit: true });
+  const sel = find(rwTree, (n) => n.type === 'Select')[0];
+  assert.ok(sel);
+  const opts = find(sel, (n) => n.type === 'option').map((o) => [o.props.value, o.children[0]]);
+  assert.deepEqual(opts, [
+    ['', 'approval.inheritRequired'],
+    ['true', 'approval.required'],
+    ['false', 'approval.notRequired'],
+  ]);
+
+  await sel.props.onChange({ target: { value: 'false' } });
+  await sel.props.onChange({ target: { value: '' } });
+  assert.deepEqual(calls, [
+    { scope: 'agent', id: 'dev-1', required: false },
+    { scope: 'agent', id: 'dev-1', required: null },
+  ]);
+  assert.deepEqual(emitted, ['devices', 'devices']);
+});
+
+test('RemoteApprovalSelect offers two options on client and three on site/department', async () => {
+  const code = rmm2Src.slice(
+    rmm2Src.indexOf('function RemoteApprovalSelect('),
+    rmm2Src.indexOf('function ClientNode('),
+  );
+  const calls = [];
+  const sandbox = {
+    React: {
+      createElement(type, props, ...children) {
+        return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children };
+      },
+    },
+    useState: (v) => [v, () => {}],
+    useToast: () => ({ success() {}, error() {} }),
+    api: {
+      async setRemoteApproval(scope, id, required) {
+        calls.push({ scope, id, required });
+      },
+    },
+    window: { dataBus: { emit() {} } },
+    t: (k) => k,
+    cx: (...v) => v.filter(Boolean).join(' '),
+    Select: 'Select',
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox);
+
+  const find = (node, fn, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (fn(node)) out.push(node);
+    (node.children || []).flat(Infinity).forEach((c) => find(c, fn, out));
+    return out;
+  };
+
+  const clientTree = sandbox.RemoteApprovalSelect({
+    scopeType: 'client', scopeId: 'cli-1', value: null, inheritedEffective: false, canEdit: true,
+  });
+  const clientOpts = find(clientTree, (n) => n.type === 'option').map((o) => o.props.value);
+  assert.deepEqual(clientOpts, ['', 'true']);
+
+  const siteTree = sandbox.RemoteApprovalSelect({
+    scopeType: 'site', scopeId: 'site-1', value: null, inheritedEffective: true, canEdit: true,
+  });
+  const siteOpts = find(siteTree, (n) => n.type === 'option').map((o) => o.props.value);
+  assert.deepEqual(siteOpts, ['', 'true', 'false']);
+
+  await find(siteTree, (n) => n.type === 'Select')[0].props.onChange({ target: { value: 'true' } });
+  assert.deepEqual(calls, [{ scope: 'site', id: 'site-1', required: true }]);
+});
+
+test('RemoteViewer wires consent_pending, consent_result, consent_cancel, and agent update errors', () => {
+  assert.match(devicesSrc, /m\.t === 'consent_pending'/);
+  assert.match(devicesSrc, /m\.t === 'consent_result'/);
+  assert.match(devicesSrc, /t: 'consent_cancel'/);
+  assert.match(devicesSrc, /remote_approval_agent_update_required/);
+  assert.match(devicesSrc, /approvalTerminalRef\.current/);
+});
