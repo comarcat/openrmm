@@ -893,6 +893,72 @@ test('DevicesScreen pages flat and tree views, hides pager at <= 50 devices, sea
   assert.equal(env.walk(tree, (n) => n.type === 'EmptyState' && n.props.title === 'devices.empty.title').length, 1);
 });
 
+test('DevicesScreen keeps the page when sites and groups arrive after the devices, and starts again at page 1 when the viewer switches view', () => {
+  const list = Array.from({ length: 140 }, (_, i) => ({
+    id: 'dev-' + (i + 1), hostname: 'Host-' + String(i + 1).padStart(3, '0'),
+    os: 'linux', arch: 'amd64', status: 'online', tags: [], site_id: 's1',
+  }));
+  let orgLoaded = false;
+  const env = makeEnv({
+    extra: {
+      inputCls: '',
+      DEVICE_ROLES: ['workstation', 'server'],
+      useQuery: (key) => {
+        if (key[0] === 'devices') return { data: { devices: list }, loading: false, error: null, refetch() {} };
+        if (key[0] === 'sites-all') return orgLoaded ? { data: { sites: [{ id: 's1', client_id: 'c1', name: 'HQ' }] }, loading: false } : { data: undefined, loading: true };
+        if (key[0] === 'groups') return orgLoaded ? { data: { groups: [] }, loading: false } : { data: undefined, loading: true };
+        if (key[0] === 'clients-all') return { data: { clients: [{ id: 'c1', name: 'Acme' }] }, loading: false };
+        return { data: {}, loading: false };
+      },
+      useRemotePresence: () => ({}),
+      presenceSummary: () => '',
+      LoggedInUser: 'LoggedInUser',
+      RebootStatusBadge: 'RebootStatusBadge',
+      LastBoot: 'LastBoot',
+      PendingDeviceOperations: 'PendingDeviceOperations',
+      DeviceDetail: 'DeviceDetail',
+      BulkDeployModal: 'BulkDeployModal',
+      OsIcon: 'OsIcon',
+      Tip: 'Tip',
+      window: {
+        dataBus: { emit() {} },
+        ColumnPicker: 'ColumnPicker',
+        osLabel: (v) => v,
+        osFamily: () => 'Linux',
+        deviceNames: (d) => [d.hostname],
+      },
+      api: {},
+    },
+  });
+  env.run(fleetTreeSrc);
+  env.run(slice(devicesSrc, '// The Devices grid', 'function PendingDeviceOperations('));
+  const render = () => env.renderWith(() => env.sandbox.DevicesScreen({ navigate() {} }));
+  let tree = render();
+  const pager = () => env.walk(tree, (n) => n.props?.['data-pager'] === 'devices')[0];
+  const rows = () => env.walk(tree, (n) => n.type === 'tr' && n.props['data-agent-id']).map((n) => n.props['data-agent-id']);
+  const groupRows = () => env.walk(tree, (n) => n.type === 'tr' && n.props['data-fleet-group']).length;
+
+  // The devices are in, the sites and groups are not: the flat list, page 2.
+  assert.equal(groupRows(), 0);
+  env.walk(pager(), (n) => n.type === 'Button' && n.props.title === 'rep.nextPage')[0].props.onClick();
+  tree = render();
+  assert.match(env.text(pager()), /"range":"101–140","total":140/);
+
+  // They arrive and the list becomes the tree, still on page 2.
+  orgLoaded = true;
+  tree = render();
+  assert.ok(groupRows() > 0, 'the organization tree is shown');
+  assert.match(env.text(pager()), /"range":"101–140","total":140/, 'the page turned before the tree stays');
+  assert.ok(rows().includes('dev-140'));
+
+  // A view the viewer picks starts again at page 1.
+  const viewChoice = env.walk(tree, (n) => n.props?.role === 'group' && n.props['aria-label'] === 'fleetTree.view')[0];
+  env.walk(viewChoice, (n) => n.type === 'button' && env.text(n).includes('fleetTree.flat'))[0].props.onClick();
+  tree = render();
+  assert.equal(groupRows(), 0);
+  assert.match(env.text(pager()), /"range":"1–100","total":140/);
+});
+
 test('Clients & Sites SiteDetail pages devices across departments, scopes select-all to page, uses existing Clients search and hides pager at <= 50', () => {
   const mkSiteDevices = (n) => Array.from({ length: n }, (_, i) => ({
     id: 'sd-' + (i + 1),

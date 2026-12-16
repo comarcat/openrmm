@@ -6,6 +6,16 @@ tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A page turned on Devices before the sites and groups loaded no longer
+  jumps back to page 1.** When sites and groups answer after the devices, the
+  list becomes the organization tree a moment later, and that switch started
+  the list again at page 1, as if the viewer had picked another view. Only a
+  view the viewer picks does that now. The console smoke test answers sites
+  and groups late to cover it; this was also why its list paging step failed
+  now and then in CI.
+
 ## [0.14.1] - 2026-12-14
 
 ### Added
