@@ -1075,8 +1075,9 @@ function RemoteApprovalProposalsPanel() {
     () => (api.listRemoteApprovalProposals ? api.listRemoteApprovalProposals('awaiting_approval').catch(() => ({ proposals: [] })) : Promise.resolve({ proposals: [] })),
     { invalidateOn: ['remote-approval-proposals', 'org', 'groups', 'devices'], poll: 15000 },
   );
-  const [review, setReview] = useState(null);
+  const [reviewId, setReviewId] = useState(null);
   const pending = (q.data?.proposals || []).filter((p) => p.status === 'awaiting_approval');
+  const review = reviewId ? pending.find((p) => p.id === reviewId) || null : null;
   if (!pending.length) return null;
   const targetLabel = (p) => {
     if (p.scope_type === 'agent') {
@@ -1104,11 +1105,11 @@ function RemoteApprovalProposalsPanel() {
                 {(window.DeviceBulk ? window.DeviceBulk.proposer(p.proposed_by) : p.proposed_by)} · {timeAgo(p.created_at)}{p.reason ? ' · ' + p.reason : ''}
               </div>
             </div>
-            <Button size="sm" onClick={() => setReview(p)}>{t('action.review')}</Button>
+            <Button size="sm" onClick={() => setReviewId(p.id)}>{t('action.review')}</Button>
           </div>
         ))}
       </div>
-      <RemoteApprovalProposalReview proposal={review} onClose={() => setReview(null)} canDecide={can('devices.remote.approval')} />
+      <RemoteApprovalProposalReview proposal={review} onClose={() => setReviewId(null)} canDecide={can('devices.remote.approval')} />
     </Card>
   );
 }
@@ -1121,6 +1122,15 @@ function RemoteApprovalProposalReview({ proposal, onClose, canDecide }) {
   const targetTitle = proposal.scope_type === 'agent'
     ? (window.DeviceBulk ? window.DeviceBulk.countLabel((proposal.agent_ids || []).length) : String((proposal.agent_ids || []).length))
     : (t('approval.scope.' + proposal.scope_type) + ': ' + (proposal.target_name || proposal.target_id || ''));
+  const agentRows = proposal.agents && proposal.agents.length
+    ? proposal.agents
+    : (proposal.agent_ids || []).map((id, i) => ({
+      id,
+      hostname: (proposal.agent_names && proposal.agent_names[i]) || id,
+      site_name: '',
+      effective_remote_approval: false,
+      missing: false,
+    }));
   const decide = async (approve) => {
     setBusy(true);
     try {
@@ -1153,24 +1163,53 @@ function RemoteApprovalProposalReview({ proposal, onClose, canDecide }) {
             <div className="text-[12.5px] text-muted">{(window.DeviceBulk ? window.DeviceBulk.proposer(proposal.proposed_by) : proposal.proposed_by)} · {timeAgo(proposal.created_at)}</div>
           </div>
         </div>
-        {proposal.reason && <div className="rounded-lg border border-line bg-raised px-3 py-2 text-[12.5px] text-ink">{proposal.reason}</div>}
+        {proposal.reason && (
+          <div className="rounded-lg border border-line bg-raised px-3 py-2 space-y-0.5">
+            <div className="text-[11px] font-medium text-faint">{t('approval.proposals.reasonLabel')}</div>
+            <div className="text-[12.5px] text-ink">{proposal.reason}</div>
+          </div>
+        )}
         <div className="rounded-lg border border-line bg-raised px-3 py-2.5 text-[12.5px] space-y-1">
           {proposal.scope_type !== 'agent' && (
             <div className="text-muted">{t('approval.proposals.current')}: <span className="text-ink font-medium">{approvalPolicyLabel(proposal.scope_type, proposal.current_required)}</span></div>
           )}
           <div className="text-muted">{t('approval.proposals.proposed')}: <span className="text-ink font-semibold">{approvalPolicyLabel(proposal.scope_type, proposal.required)}</span></div>
+          {proposal.scope_type !== 'agent' && typeof proposal.affected_devices === 'number' && (
+            <div className="text-muted">{t('approval.proposals.affected', { n: proposal.affected_devices })}</div>
+          )}
         </div>
-        {proposal.scope_type === 'agent' && (proposal.agent_ids || []).length > 0 && (
+        {proposal.scope_type === 'agent' && agentRows.length > 0 && (
           <div className="rounded-xl border border-line max-h-48 overflow-y-auto scroll-area divide-y divide-line">
-            {(proposal.agent_names && proposal.agent_names.length ? proposal.agent_names : proposal.agent_ids).map((name, i) => (
-              <div key={i} className="px-3 py-1.5 text-[12.5px] text-ink truncate">{name}</div>
+            {agentRows.map((a) => (
+              <div key={a.id} className="flex items-center gap-2 px-3 py-1.5 text-[12.5px]">
+                <div className="min-w-0 flex-1">
+                  <div className="text-ink truncate">{a.hostname || a.id}</div>
+                  {a.site_name && <div className="text-[11px] text-faint truncate">{a.site_name}</div>}
+                </div>
+                {a.missing
+                  ? <span className="text-[10.5px] px-1.5 py-0.5 rounded-sm bg-badsoft text-bad font-medium shrink-0">{t('approval.proposals.deviceMissing')}</span>
+                  : (a.effective_remote_approval
+                    ? <span className="text-[10.5px] px-1.5 py-0.5 rounded-sm bg-warnsoft text-warn font-medium shrink-0">{t('approval.badgeRequired')}</span>
+                    : <span className="text-[10.5px] px-1.5 py-0.5 rounded-sm bg-raised text-muted shrink-0">{t('approval.offDefault')}</span>)}
+              </div>
             ))}
           </div>
         )}
-        {weakens && (
+        {weakens ? (
           <div className="flex items-start gap-2 rounded-xl border border-warn/25 bg-warnsoft px-3 py-2.5 text-[12px] text-ink">
             <Icon name="info" size={14} className="mt-0.5 shrink-0 text-warn" />
             <span>{t('approval.proposals.weakenWarn')}</span>
+          </div>
+        ) : (
+          <div className="flex items-start gap-2 rounded-xl border border-brand/25 bg-brandsoft px-3 py-2.5 text-[12px] text-ink">
+            <Icon name="info" size={14} className="mt-0.5 shrink-0 text-brandhi" />
+            <span>{t('approval.proposals.enableWarn')}</span>
+          </div>
+        )}
+        {!weakens && proposal.lower_level_off > 0 && (
+          <div className="flex items-start gap-2 rounded-xl border border-warn/25 bg-warnsoft px-3 py-2.5 text-[12px] text-ink">
+            <Icon name="info" size={14} className="mt-0.5 shrink-0 text-warn" />
+            <span>{t('approval.proposals.lowerOffNote', { n: proposal.lower_level_off })}</span>
           </div>
         )}
         {!canDecide && <div className="text-[12.5px] text-warn">{t('devices.review.needsPerm', { perm: 'devices.remote.approval' })}</div>}
@@ -1456,7 +1495,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   const [enrollDays, setEnrollDays] = useState('30');
   const [enrollMinted, setEnrollMinted] = useState(null); // the minted token's record: its bounds
   const [selected, setSelected] = useState(null); // device id -> open the full detail drawer (same as the Devices tab)
-  useEffect(() => { setRenaming(false); setRename(site.name); setCreatingDept(false); setNewDept(''); setRenamingDept(null); setEnrollDept(''); setSiteApprovalOpen(false); setDeptApprovalId(null); }, [site.id]);
+  useEffect(() => { setRenaming(false); setRename(site.name); setCreatingDept(false); setNewDept(''); setRenamingDept(null); setEnrollDept(''); setSiteApprovalOpen(false); setDeptApprovalId(null); setBulkApprovalOpen(false); }, [site.id]);
   // Clear a generated enrollment command when the selected site/department changes.
   useEffect(() => { setEnrollToken(null); setEnrollMinted(null); }, [site.id, focusDept]);
   // Move / delete of this site's devices, one or many: tick them, and the two
@@ -1750,7 +1789,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
           </Field>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setBulkApprovalOpen(false)} disabled={bulkApprovalBusy}>{t('action.cancel')}</Button>
-            <Button variant="primary" loading={bulkApprovalBusy} onClick={applyBulkApproval}>{t('action.save')}</Button>
+            <Button variant="primary" loading={bulkApprovalBusy} disabled={activePicked.length === 0 || tooMany} onClick={applyBulkApproval}>{t('action.save')}</Button>
           </div>
         </div>
       </Modal>

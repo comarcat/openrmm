@@ -230,26 +230,41 @@ const (
 	DeviceOpDelete = "delete"
 )
 
+// RemoteApprovalProposalAgent describes one target device inside an agent-scoped
+// remote approval proposal so human reviewers can verify exact device identity,
+// location, and current effective state before approving.
+type RemoteApprovalProposalAgent struct {
+	ID                      string `json:"id"`
+	Hostname                string `json:"hostname"`
+	SiteName                string `json:"site_name,omitempty"`
+	EffectiveRemoteApproval bool   `json:"effective_remote_approval"`
+	Missing                 bool   `json:"missing,omitempty"`
+}
+
 // RemoteApprovalProposal is a human-reviewed request (from built-in AI chat or
 // an MCP client) to change remote access approval on a client, site,
 // department (group), or set of devices. Nothing takes effect until an
 // authorized person approves it in the console.
 type RemoteApprovalProposal struct {
-	ID              string          `json:"id"`
-	ScopeType       string          `json:"scope_type"` // client | site | group | agent
-	TargetID        *string         `json:"target_id,omitempty"`
-	TargetName      string          `json:"target_name,omitempty"`
-	CurrentRequired *bool           `json:"current_required,omitempty"`
-	AgentIDs        []string        `json:"agent_ids"`
-	AgentNames      []string        `json:"agent_names,omitempty"`
-	Required        *bool           `json:"required"` // true=required, false=not_required override, nil=inherit/off
-	Reason          string          `json:"reason"`
-	Status          string          `json:"status"` // awaiting_approval | approved | completed | failed | rejected
-	ProposedBy      string          `json:"proposed_by"`
-	DecidedBy       string          `json:"decided_by"`
-	Result          json.RawMessage `json:"result"`
-	CreatedAt       time.Time       `json:"created_at"`
-	DecidedAt       *time.Time      `json:"decided_at,omitempty"`
+	ID              string                        `json:"id"`
+	ScopeType       string                        `json:"scope_type"` // client | site | group | agent
+	TargetID        *string                       `json:"target_id,omitempty"`
+	TargetName      string                        `json:"target_name,omitempty"`
+	CurrentRequired *bool                         `json:"current_required,omitempty"`
+	AffectedDevices int                           `json:"affected_devices,omitempty"`
+	LowerLevelOff   int                           `json:"lower_level_off,omitempty"`
+	AgentIDs        []string                      `json:"agent_ids"`
+	AgentNames      []string                      `json:"agent_names,omitempty"`
+	Agents          []RemoteApprovalProposalAgent `json:"agents,omitempty"`
+	Required        *bool                         `json:"required"` // true=required, false=not_required override, nil=inherit/off
+	Reason          string                        `json:"reason"`
+	Status          string                        `json:"status"` // awaiting_approval | approved | completed | failed | rejected
+	ProposedBy      string                        `json:"proposed_by"`
+	DecidedBy       string                        `json:"decided_by"`
+	Result          json.RawMessage               `json:"result"`
+	CreatedAt       time.Time                     `json:"created_at"`
+	ExpiresAt       time.Time                     `json:"expires_at"`
+	DecidedAt       *time.Time                    `json:"decided_at,omitempty"`
 }
 
 // Script is a reusable script in the library.

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS remote_approval_proposals (
     decided_by  TEXT NOT NULL DEFAULT '',
     result      JSONB NOT NULL DEFAULT '{}',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at  TIMESTAMPTZ NOT NULL DEFAULT now() + interval '7 days',
     decided_at  TIMESTAMPTZ,
     CHECK (
         (scope_type IN ('client', 'site', 'group') AND target_id IS NOT NULL AND cardinality(agent_ids) = 0)
@@ -35,5 +36,14 @@ CREATE TABLE IF NOT EXISTS remote_approval_proposals (
 
 CREATE INDEX IF NOT EXISTS idx_remote_approval_proposals_awaiting
     ON remote_approval_proposals (created_at DESC) WHERE status = 'awaiting_approval';
+CREATE INDEX IF NOT EXISTS idx_remote_approval_proposals_proposer_awaiting
+    ON remote_approval_proposals (proposed_by, created_at DESC) WHERE status = 'awaiting_approval';
 CREATE INDEX IF NOT EXISTS idx_remote_approval_proposals_created
     ON remote_approval_proposals (created_at DESC);
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'openrmm_app') THEN
+        GRANT SELECT, INSERT, UPDATE ON remote_approval_proposals TO openrmm_app;
+    END IF;
+END $$;

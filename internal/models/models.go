@@ -121,6 +121,45 @@ func CleanRemoteDisplayName(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
+// CleanRemoteText normalizes operator-facing single-line text such as AI/MCP
+// proposal reasons: valid UTF-8, strips control, Unicode formatting/bidi (Cf),
+// and line/paragraph separators (Zl, Zp), collapses whitespace to single ASCII
+// spaces, trims, and optionally bounds to maxRunes (when maxRunes > 0).
+func CleanRemoteText(s string, maxRunes int) string {
+	s = strings.ToValidUTF8(s, "")
+	var b strings.Builder
+	lastSpace := false
+	n := 0
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			if r == '\n' || r == '\r' || r == '\t' {
+				if !lastSpace && n > 0 {
+					lastSpace = true
+					b.WriteByte(' ')
+					n++
+				}
+			}
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if lastSpace || n == 0 {
+				continue
+			}
+			lastSpace = true
+			b.WriteByte(' ')
+			n++
+		} else {
+			lastSpace = false
+			b.WriteRune(r)
+			n++
+		}
+		if maxRunes > 0 && n >= maxRunes {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // Supported script shells.
 const (
 	ShellBash       = "bash"

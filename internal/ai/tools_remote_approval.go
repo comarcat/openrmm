@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"unicode/utf8"
 
@@ -68,20 +69,27 @@ func proposeRemoteApproval(ctx context.Context, tc ToolContext, args json.RawMes
 	if err := dec.Decode(&in); err != nil {
 		return nil, fmt.Errorf("invalid arguments: %w", err)
 	}
-	reason := strings.TrimSpace(in.Reason)
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return nil, errors.New("invalid arguments: unexpected trailing data")
+	}
+
+	reason := models.CleanRemoteText(in.Reason, 0)
 	if reason == "" {
 		return nil, errors.New("reason is required")
 	}
 	if utf8.RuneCountInString(reason) > 500 {
 		return nil, errors.New("reason must be 500 characters or fewer")
 	}
+
+	scopeType := strings.TrimSpace(in.ScopeType)
+	policy := strings.TrimSpace(in.Policy)
 	var required *bool
-	switch strings.TrimSpace(in.Policy) {
+	switch policy {
 	case "required":
 		v := true
 		required = &v
 	case "not_required":
-		if in.ScopeType != models.ScopeClient {
+		if scopeType != models.ScopeClient {
 			v := false
 			required = &v
 		}
@@ -93,14 +101,14 @@ func proposeRemoteApproval(ctx context.Context, tc ToolContext, args json.RawMes
 	}
 
 	prop := &models.RemoteApprovalProposal{
-		ScopeType:  strings.TrimSpace(in.ScopeType),
+		ScopeType:  scopeType,
 		Required:   required,
 		Reason:     reason,
 		ProposedBy: tc.proposalActor(),
 	}
 	detail := map[string]any{
 		"scope_type": prop.ScopeType,
-		"policy":     strings.TrimSpace(in.Policy),
+		"policy":     policy,
 		"required":   required,
 	}
 
@@ -140,6 +148,20 @@ func proposeRemoteApproval(ctx context.Context, tc ToolContext, args json.RawMes
 		return nil, fmt.Errorf("invalid scope_type %q; must be client, site, group, or agent", in.ScopeType)
 	}
 
+	if tc.ScopeUserID != "" && required != nil && !*required {
+		targetID := ""
+		if prop.TargetID != nil {
+			targetID = *prop.TargetID
+		}
+		weakens, err := tc.Store.WouldWeakenAncestorApproval(ctx, tc.ScopeUserID, prop.ScopeType, targetID, prop.AgentIDs, required)
+		if err != nil {
+			return nil, err
+		}
+		if weakens {
+			return nil, errors.New("cannot propose disabling remote access approval required by an ancestor outside your scope")
+		}
+	}
+
 	created, err := tc.Store.CreateRemoteApprovalProposal(ctx, prop)
 	if err != nil {
 		return nil, err
@@ -149,7 +171,7 @@ func proposeRemoteApproval(ctx context.Context, tc ToolContext, args json.RawMes
 	out := map[string]any{
 		"proposal_id": created.ID,
 		"scope_type":  created.ScopeType,
-		"policy":      strings.TrimSpace(in.Policy),
+		"policy":      policy,
 		"required":    created.Required,
 		"status":      created.Status,
 		"message": "PROPOSAL CREATED. NOTHING HAS CHANGED: remote access approval was not modified. " +

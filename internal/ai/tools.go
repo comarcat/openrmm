@@ -539,7 +539,7 @@ func listDevices(ctx context.Context, tc ToolContext) (any, error) {
 	for _, a := range agents {
 		out = append(out, dev{a.ID, a.Hostname, a.OS, a.Arch, a.Status, a.SiteID, a.GroupID, a.Role, a.LoggedInUser, a.RemoteApprovalRequired, a.EffectiveRemoteApproval, a.RemoteApprovalSource})
 	}
-	return map[string]any{"devices": out}, nil
+	return map[string]any{"devices": out, "note": untrustedNote}, nil
 }
 
 func getInventory(ctx context.Context, tc ToolContext, args json.RawMessage) (any, error) {

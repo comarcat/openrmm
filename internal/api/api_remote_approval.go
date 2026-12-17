@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -43,7 +44,8 @@ func (f *nullableBoolField) UnmarshalJSON(data []byte) error {
 
 // setScopeRemoteApproval updates the tri-state remote_approval_required policy
 // on a client, site, department (group), or device (agent). Guarded by
-// PermDevicesRemoteApproval and the caller's tenant scope.
+// PermDevicesRemoteApproval, the caller's tenant scope, and ancestor-required
+// approval protection.
 func (s *Server) setScopeRemoteApproval(scopeType string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := chi.URLParam(r, "id")
@@ -67,28 +69,35 @@ func (s *Server) setScopeRemoteApproval(scopeType string) http.HandlerFunc {
 		if scopeType == models.ScopeClient && val != nil && !*val {
 			val = nil
 		}
-		if err := s.store.SetRemoteApproval(r.Context(), scopeType, id, val); err != nil {
-			writeErr(w, httpStatusFor(err), err.Error())
+		name, prev, err := s.store.SetScopeRemoteApproval(r.Context(), scopeType, id, s.scopeUserID(r), val)
+		if err != nil {
+			switch {
+			case errors.Is(err, store.ErrAncestorApprovalRequired):
+				writeErr(w, http.StatusForbidden, err.Error())
+			case errors.Is(err, store.ErrNotFound):
+				writeErr(w, http.StatusNotFound, "target not found")
+			default:
+				log.Printf("set remote approval %s/%s: %v", scopeType, id, err)
+				writeErr(w, http.StatusInternalServerError, "failed to update remote approval")
+			}
 			return
 		}
-		var name string
 		if scopeType == models.ScopeAgent {
 			if ag, err := s.store.GetAgent(r.Context(), id); err == nil && ag != nil {
-				name = ag.Hostname
 				s.auditConfig(r, "remote.approval.update", id, map[string]any{
 					"scope_type": scopeType,
-					"name":       name,
+					"name":       ag.Hostname,
+					"previous":   prev,
 					"required":   val,
 				})
 				writeJSON(w, http.StatusOK, ag)
 				return
 			}
-		} else {
-			name, _ = s.store.ScopeName(r.Context(), scopeType, id)
 		}
 		s.auditConfig(r, "remote.approval.update", id, map[string]any{
 			"scope_type": scopeType,
 			"name":       name,
+			"previous":   prev,
 			"required":   val,
 		})
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -229,15 +238,15 @@ func readRemoteLogoUpload(r *http.Request) ([]byte, error) {
 	return raw, nil
 }
 
-// validateBulkRemoteApprovalAgents deduplicates, parses, bounds, and verifies
-// existence and caller scope for a batch of device IDs.
-func (s *Server) validateBulkRemoteApprovalAgents(r *http.Request, raw []string) ([]string, map[string]string, error) {
+// parseBulkRemoteApprovalAgentIDs parses, deduplicates, and bounds a list of
+// device IDs before atomic transactional locking and scope verification.
+func parseBulkRemoteApprovalAgentIDs(raw []string) ([]string, error) {
 	seen := make(map[string]bool, len(raw))
 	ids := make([]string, 0, len(raw))
 	for _, item := range raw {
 		parsed, err := uuid.Parse(strings.TrimSpace(item))
 		if err != nil {
-			return nil, nil, bulkErr(http.StatusBadRequest, "invalid device id %q", item)
+			return nil, bulkErr(http.StatusBadRequest, "invalid device id %q", item)
 		}
 		id := parsed.String()
 		if !seen[id] {
@@ -246,32 +255,17 @@ func (s *Server) validateBulkRemoteApprovalAgents(r *http.Request, raw []string)
 		}
 	}
 	if len(ids) == 0 {
-		return nil, nil, bulkErr(http.StatusBadRequest, "agent_ids is empty")
+		return nil, bulkErr(http.StatusBadRequest, "agent_ids is empty")
 	}
 	if len(ids) > store.MaxBulkDevices {
-		return nil, nil, bulkErr(http.StatusBadRequest, "too many devices (%d); limit is %d", len(ids), store.MaxBulkDevices)
+		return nil, bulkErr(http.StatusBadRequest, "too many devices (%d); limit is %d", len(ids), store.MaxBulkDevices)
 	}
-	allowed, scoped, err := s.scopedAgentSet(r)
-	if err != nil {
-		return nil, nil, err
-	}
-	hosts, err := s.store.AgentHostnames(r.Context(), ids)
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, id := range ids {
-		if scoped && !allowed[id] {
-			return nil, nil, bulkErr(http.StatusNotFound, "device %s not found", id)
-		}
-		if _, ok := hosts[id]; !ok {
-			return nil, nil, bulkErr(http.StatusNotFound, "device %s not found", id)
-		}
-	}
-	return ids, hosts, nil
+	return ids, nil
 }
 
 // bulkSetRemoteApproval applies a tri-state remote_approval_required override
-// (true, false, or null) to up to 500 selected devices atomically.
+// (true, false, or null) to up to 500 selected devices atomically, recording
+// per-device and summary audit entries.
 func (s *Server) bulkSetRemoteApproval(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		AgentIDs []string          `json:"agent_ids"`
@@ -281,31 +275,44 @@ func (s *Server) bulkSetRemoteApproval(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "agent_ids and required (true, false, or null) are required")
 		return
 	}
-	ids, hosts, err := s.validateBulkRemoteApprovalAgents(r, in.AgentIDs)
+	ids, err := parseBulkRemoteApprovalAgentIDs(in.AgentIDs)
 	if err != nil {
 		writeBulkErr(w, err)
 		return
 	}
-	if err := s.store.SetBulkAgentRemoteApproval(r.Context(), ids, in.Required.Value); err != nil {
-		writeErr(w, httpStatusFor(err), err.Error())
+	changes, err := s.store.SetBulkAgentRemoteApproval(r.Context(), ids, s.scopeUserID(r), in.Required.Value)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrAncestorApprovalRequired):
+			writeErr(w, http.StatusForbidden, err.Error())
+		case errors.Is(err, store.ErrNotFound):
+			writeErr(w, http.StatusNotFound, "one or more selected devices were not found")
+		default:
+			log.Printf("bulk set remote approval (%d devices): %v", len(ids), err)
+			writeErr(w, http.StatusInternalServerError, "failed to update remote approval")
+		}
 		return
 	}
-	sample := make([]string, 0, min(len(ids), 5))
-	for _, id := range ids {
-		if len(sample) >= 5 {
-			break
+	sample := make([]string, 0, min(len(changes), 5))
+	for _, ch := range changes {
+		if len(sample) < 5 && ch.Hostname != "" {
+			sample = append(sample, ch.Hostname)
 		}
-		if h := hosts[id]; h != "" {
-			sample = append(sample, h)
-		}
+		s.auditConfig(r, "remote.approval.update", ch.ID, map[string]any{
+			"scope_type": models.ScopeAgent,
+			"name":       ch.Hostname,
+			"previous":   ch.Previous,
+			"required":   in.Required.Value,
+			"bulk":       true,
+		})
 	}
 	s.auditConfig(r, "remote.approval.bulk_update", "devices", map[string]any{
-		"devices":  len(ids),
+		"devices":  len(changes),
 		"required": in.Required.Value,
 		"sample":   sample,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"updated":                  len(ids),
+		"updated":                  len(changes),
 		"remote_approval_required": in.Required.Value,
 	})
 }
@@ -322,16 +329,19 @@ func (s *Server) remoteApprovalProposalVisible(r *http.Request, p *models.Remote
 		}
 		return s.store.ScopeAllowedForUser(r.Context(), uid, p.ScopeType, *p.TargetID)
 	case models.ScopeAgent:
-		visible, scoped, err := s.scopedAgentSet(r)
-		if err != nil || !scoped {
-			return err == nil, err
+		if len(p.AgentIDs) == 0 {
+			return false, nil
 		}
 		for _, id := range p.AgentIDs {
-			if !visible[id] {
+			ok, err := s.store.AgentAllowedForUser(r.Context(), uid, id)
+			if err != nil {
+				return false, err
+			}
+			if !ok {
 				return false, nil
 			}
 		}
-		return len(p.AgentIDs) > 0, nil
+		return true, nil
 	default:
 		return false, nil
 	}
@@ -343,45 +353,79 @@ func (s *Server) listRemoteApprovalProposals(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusBadRequest, "invalid status filter")
 		return
 	}
-	list, err := s.store.ListRemoteApprovalProposals(r.Context(), status, 100)
+	canDecide := hasPermission(r, models.PermDevicesRemoteApproval)
+	canViewClients := canDecide || hasPermission(r, models.PermClientsView)
+	canViewDevices := canDecide || hasPermission(r, models.PermDevicesView)
+	allowedScopes := make([]string, 0, 4)
+	if canViewClients {
+		allowedScopes = append(allowedScopes, models.ScopeClient, models.ScopeSite, models.ScopeGroup)
+	}
+	if canViewDevices {
+		allowedScopes = append(allowedScopes, models.ScopeAgent)
+	}
+	list, err := s.store.ListRemoteApprovalProposalsForUser(r.Context(), s.scopeUserID(r), status, allowedScopes, 100)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		log.Printf("list remote approval proposals: %v", err)
+		writeErr(w, http.StatusInternalServerError, "failed to load remote approval proposals")
 		return
 	}
+	// Batch-load device metadata for all agent-scoped proposals in one query.
+	seenAgents := make(map[string]bool)
+	allAgentIDs := make([]string, 0)
+	for i := range list {
+		if list[i].ScopeType == models.ScopeAgent {
+			for _, id := range list[i].AgentIDs {
+				if !seenAgents[id] {
+					seenAgents[id] = true
+					allAgentIDs = append(allAgentIDs, id)
+				}
+			}
+		}
+	}
+	agentDetails, err := s.store.ProposalAgentDetails(r.Context(), allAgentIDs)
+	if err != nil {
+		log.Printf("load proposal agent details: %v", err)
+		writeErr(w, http.StatusInternalServerError, "failed to load remote approval proposals")
+		return
+	}
+
 	restricted := s.scopeUserID(r) != ""
 	out := make([]models.RemoteApprovalProposal, 0, len(list))
 	for i := range list {
 		p := list[i]
-		ok, err := s.remoteApprovalProposalVisible(r, &p)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if !ok {
-			continue
-		}
 		switch p.ScopeType {
 		case models.ScopeClient, models.ScopeSite, models.ScopeGroup:
 			if p.TargetID != nil && *p.TargetID != "" {
-				if name, err := s.store.ScopeName(r.Context(), p.ScopeType, *p.TargetID); err == nil {
+				if name, cur, affected, lowerOff, err := s.store.ScopeRemoteApprovalImpact(r.Context(), p.ScopeType, *p.TargetID); err == nil {
 					p.TargetName = name
-				}
-				if cur, err := s.store.GetScopeRemoteApproval(r.Context(), p.ScopeType, *p.TargetID); err == nil {
 					p.CurrentRequired = cur
+					p.AffectedDevices = affected
+					p.LowerLevelOff = lowerOff
 				}
 			}
 		case models.ScopeAgent:
-			if hosts, err := s.store.AgentHostnames(r.Context(), p.AgentIDs); err == nil {
-				names := make([]string, 0, len(p.AgentIDs))
-				for _, id := range p.AgentIDs {
-					if h, ok := hosts[id]; ok {
-						names = append(names, h)
-					}
+			agents := make([]models.RemoteApprovalProposalAgent, 0, len(p.AgentIDs))
+			names := make([]string, 0, len(p.AgentIDs))
+			for _, id := range p.AgentIDs {
+				if info, ok := agentDetails[id]; ok {
+					agents = append(agents, info)
+					names = append(names, info.Hostname)
+				} else {
+					agents = append(agents, models.RemoteApprovalProposalAgent{
+						ID:       id,
+						Hostname: id,
+						Missing:  true,
+					})
 				}
-				p.AgentNames = names
 			}
+			p.Agents = agents
+			p.AgentNames = names
+			p.AffectedDevices = len(p.AgentIDs)
 		}
-		if restricted {
+		if !canDecide {
+			p.DecidedBy = ""
+			p.Result = nil
+		} else if restricted {
 			p.Result = nil
 		}
 		out = append(out, p)
@@ -390,6 +434,14 @@ func (s *Server) listRemoteApprovalProposals(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) loadDecidableRemoteApprovalProposal(w http.ResponseWriter, r *http.Request) *models.RemoteApprovalProposal {
+	// Static API tokens may be handed to an external MCP client; require a
+	// signed-in human session (or the operator admin token) to approve or
+	// reject remote approval proposals so an automated client cannot
+	// self-approve its own proposals over REST.
+	if actorOf(r) == "api" {
+		writeErr(w, http.StatusForbidden, "remote approval proposals must be decided by a signed-in user, not an API token")
+		return nil
+	}
 	id := chi.URLParam(r, "id")
 	if _, err := uuid.Parse(id); err != nil {
 		writeErr(w, http.StatusNotFound, "proposal not found")
@@ -402,7 +454,8 @@ func (s *Server) loadDecidableRemoteApprovalProposal(w http.ResponseWriter, r *h
 	}
 	ok, err := s.remoteApprovalProposalVisible(r, p)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		log.Printf("check remote approval proposal visibility %s: %v", id, err)
+		writeErr(w, http.StatusInternalServerError, "failed to check proposal scope")
 		return nil
 	}
 	if !ok {
@@ -413,6 +466,10 @@ func (s *Server) loadDecidableRemoteApprovalProposal(w http.ResponseWriter, r *h
 		writeErr(w, http.StatusConflict, "this proposal was already "+p.Status)
 		return nil
 	}
+	if !p.ExpiresAt.IsZero() && !p.ExpiresAt.After(time.Now()) {
+		writeErr(w, http.StatusConflict, "this proposal has expired")
+		return nil
+	}
 	return p
 }
 
@@ -421,103 +478,72 @@ func (s *Server) approveRemoteApprovalProposal(w http.ResponseWriter, r *http.Re
 	if p == nil {
 		return
 	}
-	// Validate target existence and approver's scope BEFORE claiming so a
-	// refusal leaves the proposal untouched for an authorized reviewer.
-	var (
-		agentIDs []string
-		hosts    map[string]string
-		name     string
-	)
-	switch p.ScopeType {
-	case models.ScopeClient, models.ScopeSite, models.ScopeGroup:
-		if p.TargetID == nil || *p.TargetID == "" {
-			writeErr(w, http.StatusBadRequest, "proposal has no target")
-			return
-		}
-		if !s.requireScope(w, r, p.ScopeType, *p.TargetID) {
-			return
-		}
-		name, _ = s.store.ScopeName(r.Context(), p.ScopeType, *p.TargetID)
-	case models.ScopeAgent:
-		var err error
-		agentIDs, hosts, err = s.validateBulkRemoteApprovalAgents(r, p.AgentIDs)
-		if err != nil {
-			writeBulkErr(w, err)
-			return
-		}
-	default:
-		writeErr(w, http.StatusBadRequest, "invalid proposal scope")
-		return
-	}
-
-	claimed, err := s.store.ClaimRemoteApprovalProposal(r.Context(), p.ID, actorOf(r))
+	res, err := s.store.ApplyRemoteApprovalProposal(r.Context(), p.ID, actorOf(r), s.scopeUserID(r))
 	if err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, http.StatusConflict, "this proposal was decided by someone else in the meantime")
-			return
+		switch {
+		case errors.Is(err, store.ErrConflict):
+			writeErr(w, http.StatusConflict, "this proposal was decided or expired in the meantime")
+		case errors.Is(err, store.ErrAncestorApprovalRequired):
+			writeErr(w, http.StatusForbidden, err.Error())
+		case errors.Is(err, store.ErrNotFound):
+			writeErr(w, http.StatusNotFound, "proposal target no longer exists or is outside your scope")
+		default:
+			log.Printf("approve remote approval proposal %s: %v", p.ID, err)
+			writeErr(w, http.StatusInternalServerError, "failed to apply remote approval change")
 		}
-		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
 
+	claimed := res.Proposal
 	approveDetail := map[string]any{
 		"scope_type":  claimed.ScopeType,
-		"required":    claimed.Required,
+		"required":    res.AppliedValue,
 		"proposed_by": claimed.ProposedBy,
 	}
-	if name != "" {
-		approveDetail["name"] = name
+	if res.TargetName != "" {
+		approveDetail["name"] = res.TargetName
 	}
-	if len(agentIDs) > 0 {
-		approveDetail["devices"] = len(agentIDs)
+	if len(res.AgentChanges) > 0 {
+		approveDetail["devices"] = len(res.AgentChanges)
 	}
 	s.auditConfig(r, "remote.approval.proposal.approve", claimed.ID, approveDetail)
 
 	if claimed.ScopeType == models.ScopeAgent {
-		if err := s.store.SetBulkAgentRemoteApproval(r.Context(), agentIDs, claimed.Required); err != nil {
-			_ = s.store.FinishRemoteApprovalProposal(r.Context(), claimed.ID, "failed", map[string]string{"error": err.Error()})
-			writeErr(w, httpStatusFor(err), err.Error())
-			return
-		}
-		sample := make([]string, 0, min(len(agentIDs), 5))
-		for _, id := range agentIDs {
-			if len(sample) >= 5 {
-				break
+		sample := make([]string, 0, min(len(res.AgentChanges), 5))
+		for _, ch := range res.AgentChanges {
+			if len(sample) < 5 && ch.Hostname != "" {
+				sample = append(sample, ch.Hostname)
 			}
-			if h := hosts[id]; h != "" {
-				sample = append(sample, h)
-			}
+			s.auditConfig(r, "remote.approval.update", ch.ID, map[string]any{
+				"scope_type":  models.ScopeAgent,
+				"name":        ch.Hostname,
+				"previous":    ch.Previous,
+				"required":    res.AppliedValue,
+				"bulk":        true,
+				"proposal_id": claimed.ID,
+				"proposed_by": claimed.ProposedBy,
+			})
 		}
 		s.auditConfig(r, "remote.approval.bulk_update", "devices", map[string]any{
-			"devices":     len(agentIDs),
-			"required":    claimed.Required,
+			"devices":     len(res.AgentChanges),
+			"required":    res.AppliedValue,
 			"sample":      sample,
 			"proposal_id": claimed.ID,
 			"proposed_by": claimed.ProposedBy,
 		})
-		_ = s.store.FinishRemoteApprovalProposal(r.Context(), claimed.ID, "completed", map[string]any{"updated": len(agentIDs)})
-		writeJSON(w, http.StatusOK, map[string]any{"status": "completed", "updated": len(agentIDs)})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "completed", "updated": len(res.AgentChanges)})
 		return
 	}
 
-	val := claimed.Required
-	if claimed.ScopeType == models.ScopeClient && val != nil && !*val {
-		val = nil
-	}
-	if err := s.store.SetRemoteApproval(r.Context(), claimed.ScopeType, *claimed.TargetID, val); err != nil {
-		_ = s.store.FinishRemoteApprovalProposal(r.Context(), claimed.ID, "failed", map[string]string{"error": err.Error()})
-		writeErr(w, httpStatusFor(err), err.Error())
-		return
-	}
 	s.auditConfig(r, "remote.approval.update", *claimed.TargetID, map[string]any{
 		"scope_type":  claimed.ScopeType,
-		"name":        name,
-		"required":    val,
+		"name":        res.TargetName,
+		"previous":    res.Previous,
+		"required":    res.AppliedValue,
 		"proposal_id": claimed.ID,
 		"proposed_by": claimed.ProposedBy,
 	})
-	_ = s.store.FinishRemoteApprovalProposal(r.Context(), claimed.ID, "completed", map[string]any{"scope_type": claimed.ScopeType, "target_id": *claimed.TargetID})
-	writeJSON(w, http.StatusOK, map[string]any{"status": "completed", "remote_approval_required": val})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "completed", "remote_approval_required": res.AppliedValue})
 }
 
 func (s *Server) rejectRemoteApprovalProposal(w http.ResponseWriter, r *http.Request) {
@@ -527,10 +553,11 @@ func (s *Server) rejectRemoteApprovalProposal(w http.ResponseWriter, r *http.Req
 	}
 	if err := s.store.RejectRemoteApprovalProposal(r.Context(), p.ID, actorOf(r)); err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			writeErr(w, http.StatusConflict, "this proposal was decided by someone else in the meantime")
+			writeErr(w, http.StatusConflict, "this proposal was decided or expired in the meantime")
 			return
 		}
-		writeErr(w, httpStatusFor(err), err.Error())
+		log.Printf("reject remote approval proposal %s: %v", p.ID, err)
+		writeErr(w, http.StatusInternalServerError, "failed to reject remote approval proposal")
 		return
 	}
 	detail := map[string]any{
@@ -544,7 +571,7 @@ func (s *Server) rejectRemoteApprovalProposal(w http.ResponseWriter, r *http.Req
 			detail["name"] = name
 		}
 	} else {
-		detail["devices"] = fmt.Sprint(len(p.AgentIDs))
+		detail["devices"] = len(p.AgentIDs)
 	}
 	s.auditConfig(r, "remote.approval.proposal.reject", p.ID, detail)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "rejected"})

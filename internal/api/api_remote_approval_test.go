@@ -600,6 +600,233 @@ func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 		t.Fatalf("rejected proposal unexpectedly enabled approval on device")
 	}
 
+	// Hardening regression 1: static API token (actor=="api") cannot approve or reject proposals.
+	apiTokRaw := auth.NewToken()
+	if _, err := st.CreateAPIToken(ctx, auth.Hash(apiTokRaw), "mcp-static", models.RoleAdmin, nil, nil); err != nil {
+		t.Fatalf("create static api token: %v", err)
+	}
+	apiBlockRes := ai.Execute(ctx, mcpAdminTC, "propose_remote_approval", json.RawMessage(`{
+		"scope_type":"agent",
+		"agent_ids":["`+ag.ID+`"],
+		"policy":"required",
+		"reason":"Verify\u202e static API token cannot self-approve"
+	}`))
+	var apiBlockOut struct {
+		ProposalID string `json:"proposal_id"`
+	}
+	if err := json.Unmarshal([]byte(apiBlockRes.Output), &apiBlockOut); err != nil || apiBlockOut.ProposalID == "" {
+		t.Fatalf("propose for api token test failed: %s", apiBlockRes.Output)
+	}
+	if stored, err := st.GetRemoteApprovalProposal(ctx, apiBlockOut.ProposalID); err != nil || strings.ContainsRune(stored.Reason, '\u202e') {
+		t.Fatalf("stored proposal reason was not sanitized against bidi override: err=%v reason=%q", err, stored.Reason)
+	}
+	if rr := doJSON(http.MethodPost, "/api/remote-approval-proposals/"+apiBlockOut.ProposalID+"/approve", apiTokRaw, nil); rr.Code != http.StatusForbidden {
+		t.Fatalf("static API token approve proposal = %d, want 403", rr.Code)
+	}
+	if rr := doJSON(http.MethodPost, "/api/remote-approval-proposals/"+apiBlockOut.ProposalID+"/reject", apiTokRaw, nil); rr.Code != http.StatusForbidden {
+		t.Fatalf("static API token reject proposal = %d, want 403", rr.Code)
+	}
+
+	// Hardening regression 2: per-scope view permissions on GET /api/remote-approval-proposals
+	// + decided_by/result redaction for non-deciders + rich agent/impact metadata.
+	orgViewPropRes := ai.Execute(ctx, mcpAdminTC, "propose_remote_approval", json.RawMessage(`{
+		"scope_type":"site",
+		"target_id":"`+site.ID+`",
+		"policy":"required",
+		"reason":"Require approval on site"
+	}`))
+	var orgViewPropOut struct {
+		ProposalID string `json:"proposal_id"`
+	}
+	if err := json.Unmarshal([]byte(orgViewPropRes.Output), &orgViewPropOut); err != nil || orgViewPropOut.ProposalID == "" {
+		t.Fatalf("propose site for view test failed: %s", orgViewPropRes.Output)
+	}
+	clientsOnlyRole, err := st.CreateRole(ctx, &models.Role{
+		Key:         "clients_only_" + uuid.NewString()[:6],
+		Name:        "Clients Only",
+		Permissions: []string{models.PermClientsView},
+	})
+	if err != nil {
+		t.Fatalf("create clients-only role: %v", err)
+	}
+	clientsOnlyUser, err := st.CreateUserWithScopes(ctx, "cl-view-"+uuid.NewString()[:6], "hash", clientsOnlyRole.Key, nil)
+	if err != nil {
+		t.Fatalf("create clients-only user: %v", err)
+	}
+	clientsOnlyTok := auth.NewToken()
+	if err := st.CreateSession(ctx, clientsOnlyUser.ID, auth.Hash(clientsOnlyTok), time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("session clients-only: %v", err)
+	}
+	devicesOnlyRole, err := st.CreateRole(ctx, &models.Role{
+		Key:         "devices_only_" + uuid.NewString()[:6],
+		Name:        "Devices Only",
+		Permissions: []string{models.PermDevicesView},
+	})
+	if err != nil {
+		t.Fatalf("create devices-only role: %v", err)
+	}
+	devicesOnlyUser, err := st.CreateUserWithScopes(ctx, "dev-view-"+uuid.NewString()[:6], "hash", devicesOnlyRole.Key, nil)
+	if err != nil {
+		t.Fatalf("create devices-only user: %v", err)
+	}
+	devicesOnlyTok := auth.NewToken()
+	if err := st.CreateSession(ctx, devicesOnlyUser.ID, auth.Hash(devicesOnlyTok), time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("session devices-only: %v", err)
+	}
+	if rr := doJSON(http.MethodGet, "/api/remote-approval-proposals?status=awaiting_approval", clientsOnlyTok, nil); rr.Code != http.StatusOK ||
+		!strings.Contains(rr.Body.String(), orgViewPropOut.ProposalID) || strings.Contains(rr.Body.String(), apiBlockOut.ProposalID) {
+		t.Fatalf("clients.view-only proposal list violated scope isolation: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doJSON(http.MethodGet, "/api/remote-approval-proposals?status=awaiting_approval", devicesOnlyTok, nil); rr.Code != http.StatusOK ||
+		!strings.Contains(rr.Body.String(), apiBlockOut.ProposalID) || strings.Contains(rr.Body.String(), orgViewPropOut.ProposalID) {
+		t.Fatalf("devices.view-only proposal list violated scope isolation: %d %s", rr.Code, rr.Body.String())
+	}
+	// Verify rich agent payload + per-device audit entries when approving an agent proposal.
+	if rr := doJSON(http.MethodGet, "/api/remote-approval-proposals?status=awaiting_approval", adminTok, nil); rr.Code != http.StatusOK ||
+		!strings.Contains(rr.Body.String(), `"affected_devices":1`) || !strings.Contains(rr.Body.String(), `"site_name"`) {
+		t.Fatalf("admin proposal list missing enriched impact/agent fields: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doJSON(http.MethodPost, "/api/remote-approval-proposals/"+apiBlockOut.ProposalID+"/approve", adminTok, nil); rr.Code != http.StatusOK {
+		t.Fatalf("admin approve agent proposal = %d: %s", rr.Code, rr.Body.String())
+	}
+	entries, _, err := st.ListAudit(ctx, store.AuditFilter{Action: "remote.approval.update", Target: ag.ID, Limit: 20})
+	if err != nil {
+		t.Fatalf("list per-device audit: %v", err)
+	}
+	foundProposalDeviceAudit := false
+	for _, e := range entries {
+		var d map[string]any
+		if err := json.Unmarshal(e.Detail, &d); err == nil && d["proposal_id"] == apiBlockOut.ProposalID && d["bulk"] == true {
+			foundProposalDeviceAudit = true
+			break
+		}
+	}
+	if !foundProposalDeviceAudit {
+		t.Fatalf("missing per-device remote.approval.update audit entry for approved agent proposal %s", apiBlockOut.ProposalID)
+	}
+	// Non-decider listing completed proposals must not receive decided_by or result.
+	if rr := doJSON(http.MethodGet, "/api/remote-approval-proposals?status=completed", devicesOnlyTok, nil); rr.Code != http.StatusOK ||
+		strings.Contains(rr.Body.String(), `"decided_by":"admin"`) {
+		t.Fatalf("non-decider list leaked decided_by: %d %s", rr.Code, rr.Body.String())
+	}
+	// Clean up orgViewPropOut.
+	_ = doJSON(http.MethodPost, "/api/remote-approval-proposals/"+orgViewPropOut.ProposalID+"/reject", adminTok, nil)
+
+	// Hardening regression 3: narrower-scoped principal cannot weaken ancestor-required approval.
+	// Client currently has remote_approval_required=true. Reset site and device to inherit so client decides.
+	_ = doJSON(http.MethodPut, "/api/sites/"+site.ID+"/remote-approval", adminTok, map[string]any{"required": nil})
+	_ = doJSON(http.MethodPut, "/api/devices/"+ag.ID+"/remote-approval", adminTok, map[string]any{"required": nil})
+	siteScopedUser, err := st.CreateUserWithScopes(ctx, "site-appr-"+uuid.NewString()[:6], "hash", models.RoleAdmin,
+		[]models.UserScope{{ScopeType: models.ScopeSite, ScopeID: site.ID}})
+	if err != nil {
+		t.Fatalf("create site-scoped admin: %v", err)
+	}
+	siteScopedTok := auth.NewToken()
+	if err := st.CreateSession(ctx, siteScopedUser.ID, auth.Hash(siteScopedTok), time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("session site-scoped: %v", err)
+	}
+	// Direct site=false and bulk device=false must both be refused with 403 because client=true is outside siteScopedUser's scope.
+	if rr := doJSON(http.MethodPut, "/api/sites/"+site.ID+"/remote-approval", siteScopedTok, map[string]any{"required": false}); rr.Code != http.StatusForbidden {
+		t.Fatalf("site-scoped user disabling client-required approval on site = %d, want 403", rr.Code)
+	}
+	if rr := doJSON(http.MethodPost, "/api/devices/bulk/remote-approval", siteScopedTok, map[string]any{"agent_ids": []string{ag.ID}, "required": false}); rr.Code != http.StatusForbidden {
+		t.Fatalf("site-scoped user bulk-disabling client-required approval = %d, want 403", rr.Code)
+	}
+	// Site-scoped MCP tool cannot even propose weakening client-required approval.
+	mcpSiteScopedTC := ai.ToolContext{
+		Store:       st,
+		Actor:       "mcp:site-appr",
+		ScopeUserID: siteScopedUser.ID,
+		Channel:     ai.ChannelMCP,
+		Permissions: map[string]bool{models.PermDevicesRemoteApproval: true},
+	}
+	if out := ai.Execute(ctx, mcpSiteScopedTC, "propose_remote_approval", json.RawMessage(`{"scope_type":"site","target_id":"`+site.ID+`","policy":"not_required","reason":"try weaken"}`)).Output; !strings.Contains(out, "ancestor outside your scope") {
+		t.Fatalf("site-scoped MCP propose weaken = %s, want ancestor error", out)
+	}
+	// If an unrestricted admin proposes site=not_required, siteScopedUser cannot approve it (403), leaving it awaiting_approval for admin!
+	weakenPropRes := ai.Execute(ctx, mcpAdminTC, "propose_remote_approval", json.RawMessage(`{"scope_type":"site","target_id":"`+site.ID+`","policy":"not_required","reason":"admin proposal"}`))
+	var weakenPropOut struct {
+		ProposalID string `json:"proposal_id"`
+	}
+	_ = json.Unmarshal([]byte(weakenPropRes.Output), &weakenPropOut)
+	if rr := doJSON(http.MethodPost, "/api/remote-approval-proposals/"+weakenPropOut.ProposalID+"/approve", siteScopedTok, nil); rr.Code != http.StatusForbidden {
+		t.Fatalf("site-scoped user approving weaken proposal = %d, want 403", rr.Code)
+	}
+	if stillWaiting, err := st.GetRemoteApprovalProposal(ctx, weakenPropOut.ProposalID); err != nil || stillWaiting.Status != "awaiting_approval" {
+		t.Fatalf("proposal should remain awaiting_approval after scoped 403: err=%v status=%q", err, stillWaiting.Status)
+	}
+	_ = doJSON(http.MethodPost, "/api/remote-approval-proposals/"+weakenPropOut.ProposalID+"/reject", adminTok, nil)
+
+	// Hardening regression 4: WouldLowerRemoteApprovalOnMove does not false-positive
+	// on same-site move when destGroupID is nil and department requires approval.
+	_ = st.SetRemoteApproval(ctx, models.ScopeClient, client.ID, nil)
+	_ = st.SetRemoteApproval(ctx, models.ScopeSite, site.ID, nil)
+	_ = st.SetRemoteApproval(ctx, models.ScopeGroup, group.ID, boolPtr(true))
+	if lowers, err := st.WouldLowerRemoteApprovalOnMove(ctx, []string{ag.ID}, &site.ID, nil); err != nil || lowers {
+		t.Fatalf("same-site move with nil destGroupID lowered=%v err=%v, want false/nil", lowers, err)
+	}
+	_ = st.SetRemoteApproval(ctx, models.ScopeGroup, group.ID, nil)
+
+	// Hardening regression 5: target deletion auto-rejects orphaned proposals, and
+	// dedupe + per-actor cap (20) does not starve a different proposer.
+	tmpGrp, err := st.CreateGroup(ctx, "TempDept-"+uuid.NewString()[:6], &site.ID)
+	if err != nil {
+		t.Fatalf("create temp group: %v", err)
+	}
+	orp1, err := st.CreateRemoteApprovalProposal(ctx, &models.RemoteApprovalProposal{
+		ScopeType: models.ScopeGroup, TargetID: &tmpGrp.ID, Required: boolPtr(true), Reason: "first", ProposedBy: "ai:actor-a",
+	})
+	if err != nil {
+		t.Fatalf("create orp1: %v", err)
+	}
+	orp2, err := st.CreateRemoteApprovalProposal(ctx, &models.RemoteApprovalProposal{
+		ScopeType: models.ScopeGroup, TargetID: &tmpGrp.ID, Required: boolPtr(false), Reason: "supersede", ProposedBy: "ai:actor-a",
+	})
+	if err != nil {
+		t.Fatalf("create orp2: %v", err)
+	}
+	if prevOrp, err := st.GetRemoteApprovalProposal(ctx, orp1.ID); err != nil || prevOrp.Status != "rejected" || prevOrp.DecidedBy != "system:superseded" {
+		t.Fatalf("earlier duplicate proposal not superseded: err=%v status=%q decided_by=%q", err, prevOrp.Status, prevOrp.DecidedBy)
+	}
+	if err := st.DeleteGroup(ctx, tmpGrp.ID); err != nil {
+		t.Fatalf("delete temp group: %v", err)
+	}
+	if deadOrp, err := st.GetRemoteApprovalProposal(ctx, orp2.ID); err != nil || deadOrp.Status != "rejected" || deadOrp.DecidedBy != "system:target_deleted" {
+		t.Fatalf("orphaned group proposal not auto-rejected: err=%v status=%q decided_by=%q", err, deadOrp.Status, deadOrp.DecidedBy)
+	}
+	// Fill actor-flood's 20-proposal budget across 20 temporary departments, verify 21st fails
+	// with ErrTooManyProposals, and verify actor-other is NOT starved.
+	floodGroups := make([]string, 0, store.MaxPendingRemoteApprovalProposalsPerActor+1)
+	for i := 0; i < store.MaxPendingRemoteApprovalProposalsPerActor+1; i++ {
+		g, err := st.CreateGroup(ctx, "CapDept-"+uuid.NewString()[:8], &site.ID)
+		if err != nil {
+			t.Fatalf("create cap group %d: %v", i, err)
+		}
+		floodGroups = append(floodGroups, g.ID)
+	}
+	for i := 0; i < store.MaxPendingRemoteApprovalProposalsPerActor; i++ {
+		gid := floodGroups[i]
+		if _, err := st.CreateRemoteApprovalProposal(ctx, &models.RemoteApprovalProposal{
+			ScopeType: models.ScopeGroup, TargetID: &gid, Required: boolPtr(true), Reason: "cap", ProposedBy: "ai:actor-flood",
+		}); err != nil {
+			t.Fatalf("create flood proposal %d: %v", i, err)
+		}
+	}
+	lastGID := floodGroups[store.MaxPendingRemoteApprovalProposalsPerActor]
+	if _, err := st.CreateRemoteApprovalProposal(ctx, &models.RemoteApprovalProposal{
+		ScopeType: models.ScopeGroup, TargetID: &lastGID, Required: boolPtr(true), Reason: "over-cap", ProposedBy: "ai:actor-flood",
+	}); err != store.ErrTooManyProposals {
+		t.Fatalf("21st proposal by same actor = %v, want ErrTooManyProposals", err)
+	}
+	if _, err := st.CreateRemoteApprovalProposal(ctx, &models.RemoteApprovalProposal{
+		ScopeType: models.ScopeGroup, TargetID: &lastGID, Required: boolPtr(true), Reason: "other actor ok", ProposedBy: "ai:actor-other",
+	}); err != nil {
+		t.Fatalf("different actor was starved by actor-flood: %v", err)
+	}
+	for _, gid := range floodGroups {
+		_ = st.DeleteGroup(ctx, gid)
+	}
+
 	// Upload, fetch, and delete custom remote chat logo.
 	img := image.NewNRGBA(image.Rect(0, 0, 128, 64))
 	img.SetNRGBA(10, 10, color.NRGBA{R: 20, G: 100, B: 220, A: 255})

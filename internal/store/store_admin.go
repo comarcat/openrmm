@@ -69,10 +69,21 @@ func (s *Store) DeleteAPITokenForUser(ctx context.Context, id, userID string) (b
 
 // ===================== Device deletion =====================
 
-// DeleteAgent removes an agent and its dependent rows (cascade).
+// DeleteAgent removes an agent and its dependent rows (cascade), and
+// auto-rejects any pending remote approval proposals referencing it.
 func (s *Store) DeleteAgent(ctx context.Context, id string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM agents WHERE id=$1`, id)
-	return err
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := rejectProposalsForAgentTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM agents WHERE id=$1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // ===================== Device groups =====================
@@ -219,8 +230,18 @@ func (s *Store) RenameGroup(ctx context.Context, id, name string) (*models.Devic
 }
 
 func (s *Store) DeleteGroup(ctx context.Context, id string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM device_groups WHERE id=$1`, id)
-	return err
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := rejectProposalsForGroupTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM device_groups WHERE id=$1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // SetAgentGroup assigns an agent to a group (or clears it with nil).

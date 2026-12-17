@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,22 +14,205 @@ import (
 )
 
 const (
-	// MaxPendingRemoteApprovalProposals bounds the open AI/MCP proposal queue
-	// to prevent flooding by an automated client.
-	MaxPendingRemoteApprovalProposals = 100
+	// MaxPendingRemoteApprovalProposalsPerActor bounds how many open proposals
+	// one proposer may have awaiting review at once, preventing one noisy
+	// actor from starving other operators' queues.
+	MaxPendingRemoteApprovalProposalsPerActor = 20
+	// MaxPendingRemoteApprovalProposals bounds the total open AI/MCP proposal
+	// queue across all proposers.
+	MaxPendingRemoteApprovalProposals = 500
 	remoteApprovalProposalLockID      = int64(0x524d4d5f52415050) // "RMM_RAPP"
 )
 
 // ErrTooManyProposals is returned when the pending proposal queue is full.
 var ErrTooManyProposals = errors.New("too many pending remote approval proposals awaiting review")
 
-// SetRemoteApproval sets or clears the tri-state remote_approval_required
-// override on a client, site, department (device_group), or device (agent).
-// A nil value clears the override so the entity inherits from its parent.
-// On a client (top of the hierarchy), an explicit false is normalized to nil
-// (off/default); on site, department, and device, explicit false disables
-// approval even when an ancestor requires it.
-func (s *Store) SetRemoteApproval(ctx context.Context, scopeType, id string, required *bool) error {
+// ErrAncestorApprovalRequired is returned when a restricted user tries to
+// explicitly disable remote access approval required by an ancestor scope
+// outside their access scope.
+var ErrAncestorApprovalRequired = errors.New("cannot disable remote access approval required by an ancestor outside your scope")
+
+// AgentApprovalChange records one device's previous remote_approval_required
+// setting before an atomic update so the API can emit per-device audit records.
+type AgentApprovalChange struct {
+	ID       string
+	Hostname string
+	Previous *bool
+}
+
+// RemoteApprovalApplyResult returns the completed proposal and before/after
+// state from an atomic ApplyRemoteApprovalProposal transaction.
+type RemoteApprovalApplyResult struct {
+	Proposal     *models.RemoteApprovalProposal
+	TargetName   string
+	Previous     *bool
+	AppliedValue *bool
+	AgentChanges []AgentApprovalChange
+}
+
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// scopeAllowedForUserTx matches Store.ScopeAllowedForUser inside an existing
+// transaction so approval and mutation re-check complete tenant control
+// atomically against locked rows.
+func scopeAllowedForUserTx(ctx context.Context, q rowQuerier, userID, scopeType, scopeID string) (bool, error) {
+	if userID == "" {
+		return true, nil
+	}
+	var ok bool
+	err := q.QueryRow(ctx, `SELECT CASE $2
+		WHEN 'client' THEN EXISTS (SELECT 1 FROM clients c WHERE c.id=$3) AND (
+		  NOT EXISTS (SELECT 1 FROM user_scopes WHERE user_id=$1)
+		  OR EXISTS (SELECT 1 FROM user_scopes WHERE user_id=$1 AND scope_type='client' AND scope_id=$3))
+		WHEN 'site' THEN EXISTS (SELECT 1 FROM sites si WHERE si.id=$3) AND (
+		  NOT EXISTS (SELECT 1 FROM user_scopes WHERE user_id=$1)
+		  OR EXISTS (SELECT 1 FROM user_scopes us WHERE us.user_id=$1 AND (
+		    (us.scope_type='site' AND us.scope_id=$3)
+		    OR (us.scope_type='client' AND us.scope_id=(SELECT client_id FROM sites WHERE id=$3)))))
+		WHEN 'group' THEN EXISTS (SELECT 1 FROM device_groups g WHERE g.id=$3) AND (
+		  NOT EXISTS (SELECT 1 FROM user_scopes WHERE user_id=$1)
+		  OR EXISTS (SELECT 1 FROM user_scopes us WHERE us.user_id=$1 AND (
+		    (us.scope_type='group' AND us.scope_id=$3)
+		    OR (us.scope_type='site' AND us.scope_id=(SELECT site_id FROM device_groups WHERE id=$3))
+		    OR (us.scope_type='client' AND us.scope_id=(SELECT si.client_id FROM device_groups g JOIN sites si ON si.id=g.site_id WHERE g.id=$3)))))
+		WHEN 'agent' THEN EXISTS (SELECT 1 FROM agents a WHERE a.id=$3) AND (
+		  NOT EXISTS (SELECT 1 FROM user_scopes WHERE user_id=$1)
+		  OR EXISTS (SELECT 1 FROM user_scopes us WHERE us.user_id=$1 AND (
+		    (us.scope_type='agent' AND us.scope_id=$3)
+		    OR (us.scope_type='group' AND us.scope_id=(SELECT group_id FROM agents WHERE id=$3))
+		    OR (us.scope_type='site' AND us.scope_id=(SELECT site_id FROM agents WHERE id=$3))
+		    OR (us.scope_type='client' AND us.scope_id=(SELECT si.client_id FROM agents a JOIN sites si ON si.id=a.site_id WHERE a.id=$3)))))
+		ELSE FALSE END`, userID, scopeType, scopeID).Scan(&ok)
+	return ok, err
+}
+
+// wouldWeakenAncestorApprovalTx reports whether a restricted user setting
+// required=false on a lower scope would disable an effective approval
+// requirement inherited from an ancestor outside that user's access scope.
+// Unrestricted principals and users who control the requiring ancestor are
+// always allowed to set lower-level false overrides.
+func wouldWeakenAncestorApprovalTx(ctx context.Context, q rowQuerier, scopeUserID, scopeType, targetID string, agentIDs []string, required *bool) (bool, error) {
+	if scopeUserID == "" || required == nil || *required {
+		return false, nil
+	}
+	var weakens bool
+	switch scopeType {
+	case models.ScopeClient:
+		return false, nil
+	case models.ScopeSite:
+		err := q.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1
+			FROM sites s
+			JOIN clients c ON c.id = s.client_id
+			WHERE s.id = $2::uuid
+			  AND EXISTS (SELECT 1 FROM user_scopes WHERE user_id = $1::uuid)
+			  AND c.remote_approval_required = TRUE
+			  AND NOT EXISTS (
+			      SELECT 1 FROM user_scopes us
+			      WHERE us.user_id = $1::uuid AND us.scope_type = 'client' AND us.scope_id = c.id
+			  )
+		)`, scopeUserID, targetID).Scan(&weakens)
+		return weakens, err
+	case models.ScopeGroup:
+		err := q.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1
+			FROM device_groups g
+			LEFT JOIN sites s ON s.id = g.site_id
+			LEFT JOIN clients c ON c.id = s.client_id
+			WHERE g.id = $2::uuid
+			  AND EXISTS (SELECT 1 FROM user_scopes WHERE user_id = $1::uuid)
+			  AND (
+			      (s.remote_approval_required = TRUE AND NOT EXISTS (
+			          SELECT 1 FROM user_scopes us
+			          WHERE us.user_id = $1::uuid AND (
+			              (us.scope_type = 'site' AND us.scope_id = s.id)
+			              OR (us.scope_type = 'client' AND us.scope_id = c.id)
+			          )
+			      ))
+			      OR (s.remote_approval_required IS NULL AND c.remote_approval_required = TRUE AND NOT EXISTS (
+			          SELECT 1 FROM user_scopes us
+			          WHERE us.user_id = $1::uuid AND us.scope_type = 'client' AND us.scope_id = c.id
+			      ))
+			  )
+		)`, scopeUserID, targetID).Scan(&weakens)
+		return weakens, err
+	case models.ScopeAgent:
+		ids := agentIDs
+		if len(ids) == 0 && targetID != "" {
+			ids = []string{targetID}
+		}
+		if len(ids) == 0 {
+			return false, nil
+		}
+		err := q.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1
+			FROM agents a
+			LEFT JOIN device_groups g ON g.id = a.group_id
+			LEFT JOIN sites s ON s.id = a.site_id
+			LEFT JOIN clients c ON c.id = s.client_id
+			WHERE a.id = ANY($2::uuid[])
+			  AND EXISTS (SELECT 1 FROM user_scopes WHERE user_id = $1::uuid)
+			  AND (
+			      (g.remote_approval_required = TRUE AND NOT EXISTS (
+			          SELECT 1 FROM user_scopes us
+			          WHERE us.user_id = $1::uuid AND (
+			              (us.scope_type = 'group' AND us.scope_id = g.id)
+			              OR (us.scope_type = 'site' AND us.scope_id = s.id)
+			              OR (us.scope_type = 'client' AND us.scope_id = c.id)
+			          )
+			      ))
+			      OR (g.remote_approval_required IS NULL AND s.remote_approval_required = TRUE AND NOT EXISTS (
+			          SELECT 1 FROM user_scopes us
+			          WHERE us.user_id = $1::uuid AND (
+			              (us.scope_type = 'site' AND us.scope_id = s.id)
+			              OR (us.scope_type = 'client' AND us.scope_id = c.id)
+			          )
+			      ))
+			      OR (g.remote_approval_required IS NULL AND s.remote_approval_required IS NULL AND c.remote_approval_required = TRUE AND NOT EXISTS (
+			          SELECT 1 FROM user_scopes us
+			          WHERE us.user_id = $1::uuid AND us.scope_type = 'client' AND us.scope_id = c.id
+			      ))
+			  )
+		)`, scopeUserID, ids).Scan(&weakens)
+		return weakens, err
+	default:
+		return false, fmt.Errorf("invalid remote approval scope: %s", scopeType)
+	}
+}
+
+// WouldWeakenAncestorApproval reports whether a restricted user setting
+// required=false would disable remote approval required by an ancestor outside
+// their scope.
+func (s *Store) WouldWeakenAncestorApproval(ctx context.Context, scopeUserID, scopeType, targetID string, agentIDs []string, required *bool) (bool, error) {
+	return wouldWeakenAncestorApprovalTx(ctx, s.pool, scopeUserID, scopeType, targetID, agentIDs, required)
+}
+
+func lockScopeRemoteApprovalTx(ctx context.Context, tx pgx.Tx, scopeType, id string) (name string, prev *bool, err error) {
+	var q string
+	switch scopeType {
+	case models.ScopeClient:
+		q = `SELECT name, remote_approval_required FROM clients WHERE id=$1 FOR UPDATE`
+	case models.ScopeSite:
+		q = `SELECT name, remote_approval_required FROM sites WHERE id=$1 FOR UPDATE`
+	case models.ScopeGroup:
+		q = `SELECT name, remote_approval_required FROM device_groups WHERE id=$1 FOR UPDATE`
+	case models.ScopeAgent:
+		q = `SELECT hostname, remote_approval_required FROM agents WHERE id=$1 FOR UPDATE`
+	default:
+		return "", nil, fmt.Errorf("invalid remote approval scope: %s", scopeType)
+	}
+	if err := tx.QueryRow(ctx, q, id).Scan(&name, &prev); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil, ErrNotFound
+		}
+		return "", nil, err
+	}
+	return name, prev, nil
+}
+
+func updateScopeRemoteApprovalTx(ctx context.Context, tx pgx.Tx, scopeType, id string, required *bool) (*bool, error) {
 	var q string
 	switch scopeType {
 	case models.ScopeClient:
@@ -43,37 +227,129 @@ func (s *Store) SetRemoteApproval(ctx context.Context, scopeType, id string, req
 	case models.ScopeAgent:
 		q = `UPDATE agents SET remote_approval_required=$2 WHERE id=$1`
 	default:
-		return fmt.Errorf("invalid remote approval scope: %s", scopeType)
+		return nil, fmt.Errorf("invalid remote approval scope: %s", scopeType)
 	}
-	ct, err := s.pool.Exec(ctx, q, id, required)
+	ct, err := tx.Exec(ctx, q, id, required)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if ct.RowsAffected() == 0 {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
-	return nil
+	return required, nil
 }
 
-// SetBulkAgentRemoteApproval atomically sets or clears remote_approval_required
-// on every listed agent. All-or-none: if any ID does not exist, nothing changes.
-func (s *Store) SetBulkAgentRemoteApproval(ctx context.Context, ids []string, required *bool) error {
+// SetScopeRemoteApproval atomically locks the target entity, re-verifies
+// complete tenant scope and ancestor protection inside a transaction, applies
+// the tri-state remote_approval_required policy, and returns the target name
+// and previous value for auditing.
+func (s *Store) SetScopeRemoteApproval(ctx context.Context, scopeType, id, scopeUserID string, required *bool) (name string, previous *bool, err error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	name, previous, err = lockScopeRemoteApprovalTx(ctx, tx, scopeType, id)
+	if err != nil {
+		return "", nil, err
+	}
+	if scopeUserID != "" {
+		ok, err := scopeAllowedForUserTx(ctx, tx, scopeUserID, scopeType, id)
+		if err != nil {
+			return "", nil, err
+		}
+		if !ok {
+			return "", nil, ErrNotFound
+		}
+		weakens, err := wouldWeakenAncestorApprovalTx(ctx, tx, scopeUserID, scopeType, id, nil, required)
+		if err != nil {
+			return "", nil, err
+		}
+		if weakens {
+			return "", nil, ErrAncestorApprovalRequired
+		}
+	}
+	if _, err := updateScopeRemoteApprovalTx(ctx, tx, scopeType, id, required); err != nil {
+		return "", nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", nil, err
+	}
+	return name, previous, nil
+}
+
+// SetRemoteApproval sets or clears the tri-state remote_approval_required
+// override on a client, site, department (device_group), or device (agent)
+// without a user scope restriction.
+func (s *Store) SetRemoteApproval(ctx context.Context, scopeType, id string, required *bool) error {
+	_, _, err := s.SetScopeRemoteApproval(ctx, scopeType, id, "", required)
+	return err
+}
+
+func lockScopedAgentsForApprovalTx(ctx context.Context, tx pgx.Tx, ids []string, scopeUserID string) ([]AgentApprovalChange, error) {
+	rows, err := tx.Query(ctx, `SELECT a.id, a.hostname, a.remote_approval_required
+		FROM agents a
+		WHERE a.id = ANY($2::uuid[]) AND `+agentVisible+`
+		ORDER BY a.id
+		FOR UPDATE`, scopeArg(scopeUserID), ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	changes := make([]AgentApprovalChange, 0, len(ids))
+	for rows.Next() {
+		var ch AgentApprovalChange
+		if err := rows.Scan(&ch.ID, &ch.Hostname, &ch.Previous); err != nil {
+			return nil, err
+		}
+		changes = append(changes, ch)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(changes) != len(ids) {
+		return nil, ErrNotFound
+	}
+	return changes, nil
+}
+
+// SetBulkAgentRemoteApproval atomically locks every listed agent, verifies
+// existence, tenant scope, and ancestor protection, updates
+// remote_approval_required all-or-none, and returns each device's hostname and
+// previous setting for per-device auditing.
+func (s *Store) SetBulkAgentRemoteApproval(ctx context.Context, ids []string, scopeUserID string, required *bool) ([]AgentApprovalChange, error) {
 	if len(ids) == 0 {
-		return nil
+		return nil, nil
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	changes, err := lockScopedAgentsForApprovalTx(ctx, tx, ids, scopeUserID)
+	if err != nil {
+		return nil, err
+	}
+	if scopeUserID != "" {
+		weakens, err := wouldWeakenAncestorApprovalTx(ctx, tx, scopeUserID, models.ScopeAgent, "", ids, required)
+		if err != nil {
+			return nil, err
+		}
+		if weakens {
+			return nil, ErrAncestorApprovalRequired
+		}
+	}
 	ct, err := tx.Exec(ctx, `UPDATE agents SET remote_approval_required=$2 WHERE id = ANY($1::uuid[])`, ids, required)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if ct.RowsAffected() != int64(len(ids)) {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return changes, nil
 }
 
 // GetScopeRemoteApproval returns the raw tri-state remote_approval_required
@@ -96,6 +372,78 @@ func (s *Store) GetScopeRemoteApproval(ctx context.Context, scopeType, id string
 		return nil, ErrNotFound
 	}
 	return val, err
+}
+
+// ScopeRemoteApprovalImpact returns the container's display name, raw tri-state
+// setting, total device count under it, and how many of those devices currently
+// have a lower-level explicit FALSE override (which a parent=TRUE change would
+// not override).
+func (s *Store) ScopeRemoteApprovalImpact(ctx context.Context, scopeType, scopeID string) (name string, current *bool, affected int, lowerOff int, err error) {
+	var q string
+	switch scopeType {
+	case models.ScopeClient:
+		q = `SELECT c.name, c.remote_approval_required,
+			COUNT(a.id),
+			COUNT(a.id) FILTER (WHERE a.remote_approval_required = FALSE OR g.remote_approval_required = FALSE OR s.remote_approval_required = FALSE)
+			FROM clients c
+			LEFT JOIN sites s ON s.client_id = c.id
+			LEFT JOIN agents a ON a.site_id = s.id
+			LEFT JOIN device_groups g ON g.id = a.group_id
+			WHERE c.id = $1
+			GROUP BY c.id, c.name, c.remote_approval_required`
+	case models.ScopeSite:
+		q = `SELECT s.name, s.remote_approval_required,
+			COUNT(a.id),
+			COUNT(a.id) FILTER (WHERE a.remote_approval_required = FALSE OR g.remote_approval_required = FALSE)
+			FROM sites s
+			LEFT JOIN agents a ON a.site_id = s.id
+			LEFT JOIN device_groups g ON g.id = a.group_id
+			WHERE s.id = $1
+			GROUP BY s.id, s.name, s.remote_approval_required`
+	case models.ScopeGroup:
+		q = `SELECT g.name, g.remote_approval_required,
+			COUNT(a.id),
+			COUNT(a.id) FILTER (WHERE a.remote_approval_required = FALSE)
+			FROM device_groups g
+			LEFT JOIN agents a ON a.group_id = g.id
+			WHERE g.id = $1
+			GROUP BY g.id, g.name, g.remote_approval_required`
+	default:
+		return "", nil, 0, 0, fmt.Errorf("invalid remote approval scope: %s", scopeType)
+	}
+	err = s.pool.QueryRow(ctx, q, scopeID).Scan(&name, &current, &affected, &lowerOff)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, 0, 0, ErrNotFound
+	}
+	return name, current, affected, lowerOff, err
+}
+
+// ProposalAgentDetails batch-loads hostname, site name, and current effective
+// remote approval state for a set of device IDs shown in proposal review UIs.
+func (s *Store) ProposalAgentDetails(ctx context.Context, agentIDs []string) (map[string]models.RemoteApprovalProposalAgent, error) {
+	out := make(map[string]models.RemoteApprovalProposalAgent, len(agentIDs))
+	if len(agentIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT a.id, a.hostname, COALESCE(s.name, ''),
+		COALESCE(a.remote_approval_required, g.remote_approval_required, s.remote_approval_required, c.remote_approval_required, FALSE)
+		FROM agents a
+		LEFT JOIN device_groups g ON g.id = a.group_id
+		LEFT JOIN sites s ON s.id = a.site_id
+		LEFT JOIN clients c ON c.id = s.client_id
+		WHERE a.id = ANY($1::uuid[])`, agentIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d models.RemoteApprovalProposalAgent
+		if err := rows.Scan(&d.ID, &d.Hostname, &d.SiteName, &d.EffectiveRemoteApproval); err != nil {
+			return nil, err
+		}
+		out[d.ID] = d
+	}
+	return out, rows.Err()
 }
 
 // ResolveRemoteApproval resolves whether end-user approval is required for a
@@ -153,6 +501,10 @@ func (s *Store) RecordRemoteConsent(ctx context.Context, sessionID, agentID, dec
 // approval requirement from TRUE to FALSE. Used to prevent roles holding
 // clients.manage (without devices.remote.approval) from bypassing approval by
 // re-filing devices out of an approval-required hierarchy.
+//
+// When destGroupID is nil, MoveAgents preserves an agent's current department
+// only if that department already belongs to destSiteID; the kg join models
+// that exact rule so same-site moves without a group do not false-positive.
 func (s *Store) WouldLowerRemoteApprovalOnMove(ctx context.Context, agentIDs []string, destSiteID, destGroupID *string) (bool, error) {
 	if len(agentIDs) == 0 {
 		return false, nil
@@ -172,11 +524,18 @@ func (s *Store) WouldLowerRemoteApprovalOnMove(ctx context.Context, agentIDs []s
 		LEFT JOIN sites cs ON cs.id = a.site_id
 		LEFT JOIN clients cc ON cc.id = cs.client_id
 		LEFT JOIN device_groups dg ON dg.id = $2::uuid
+		LEFT JOIN device_groups kg ON kg.id = a.group_id AND kg.site_id = $3::uuid
 		LEFT JOIN sites ds ON ds.id = $3::uuid
 		LEFT JOIN clients dc ON dc.id = ds.client_id
 		WHERE a.id = ANY($1::uuid[])
 		  AND COALESCE(a.remote_approval_required, cg.remote_approval_required, cs.remote_approval_required, cc.remote_approval_required, FALSE) = TRUE
-		  AND COALESCE(a.remote_approval_required, dg.remote_approval_required, ds.remote_approval_required, dc.remote_approval_required, FALSE) = FALSE
+		  AND COALESCE(
+		      a.remote_approval_required,
+		      CASE WHEN $2::uuid IS NOT NULL THEN dg.remote_approval_required ELSE kg.remote_approval_required END,
+		      ds.remote_approval_required,
+		      dc.remote_approval_required,
+		      FALSE
+		  ) = FALSE
 	)`, agentIDs, dstGroup, dstSite).Scan(&lowers)
 	return lowers, err
 }
@@ -251,13 +610,13 @@ func (s *Store) WouldLowerRemoteApprovalOnDelete(ctx context.Context, scopeType,
 	return lowers, err
 }
 
-const remoteApprovalProposalCols = `id, scope_type, target_id, agent_ids::text[], required, reason, status, proposed_by, decided_by, result, created_at, decided_at`
+const remoteApprovalProposalCols = `id, scope_type, target_id, agent_ids::text[], required, reason, status, proposed_by, decided_by, result, created_at, expires_at, decided_at`
 
 func scanRemoteApprovalProposal(row pgx.Row) (*models.RemoteApprovalProposal, error) {
 	var p models.RemoteApprovalProposal
 	var result []byte
 	err := row.Scan(&p.ID, &p.ScopeType, &p.TargetID, &p.AgentIDs, &p.Required, &p.Reason, &p.Status,
-		&p.ProposedBy, &p.DecidedBy, &result, &p.CreatedAt, &p.DecidedAt)
+		&p.ProposedBy, &p.DecidedBy, &result, &p.CreatedAt, &p.ExpiresAt, &p.DecidedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -272,8 +631,10 @@ func scanRemoteApprovalProposal(row pgx.Row) (*models.RemoteApprovalProposal, er
 }
 
 // CreateRemoteApprovalProposal stores a human-reviewed proposal without altering
-// any client, site, department, or device policy. Enforces a hard cap on open
-// pending proposals inside a serialized transaction.
+// any client, site, department, or device policy. Inside a serialized
+// transaction it expires stale proposals, supersedes an earlier open proposal
+// from the same actor on the same target, and enforces both a per-proposer cap
+// (20) and a global cap (500).
 func (s *Store) CreateRemoteApprovalProposal(ctx context.Context, p *models.RemoteApprovalProposal) (*models.RemoteApprovalProposal, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -283,16 +644,45 @@ func (s *Store) CreateRemoteApprovalProposal(ctx context.Context, p *models.Remo
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, remoteApprovalProposalLockID); err != nil {
 		return nil, err
 	}
-	var open int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM remote_approval_proposals WHERE status='awaiting_approval'`).Scan(&open); err != nil {
+	// Expire stale waiting rows first so they never occupy queue capacity.
+	if _, err := tx.Exec(ctx, `UPDATE remote_approval_proposals
+		SET status='rejected', decided_by='system:expired', decided_at=now()
+		WHERE status='awaiting_approval' AND expires_at <= now()`); err != nil {
 		return nil, err
 	}
-	if open >= MaxPendingRemoteApprovalProposals {
-		return nil, ErrTooManyProposals
-	}
-	agentIDs := p.AgentIDs
-	if agentIDs == nil {
+	var agentIDs []string
+	if len(p.AgentIDs) > 0 {
+		agentIDs = slices.Clone(p.AgentIDs)
+		slices.Sort(agentIDs)
+	} else {
 		agentIDs = []string{}
+	}
+	// Supersede any open proposal from the same actor on the exact same target.
+	if p.ScopeType == models.ScopeAgent {
+		if _, err := tx.Exec(ctx, `UPDATE remote_approval_proposals
+			SET status='rejected', decided_by='system:superseded', decided_at=now()
+			WHERE status='awaiting_approval' AND proposed_by=$1 AND scope_type='agent' AND agent_ids=$2::uuid[]`,
+			p.ProposedBy, agentIDs); err != nil {
+			return nil, err
+		}
+	} else if p.TargetID != nil && *p.TargetID != "" {
+		if _, err := tx.Exec(ctx, `UPDATE remote_approval_proposals
+			SET status='rejected', decided_by='system:superseded', decided_at=now()
+			WHERE status='awaiting_approval' AND proposed_by=$1 AND scope_type=$2 AND target_id=$3`,
+			p.ProposedBy, p.ScopeType, *p.TargetID); err != nil {
+			return nil, err
+		}
+	}
+	var actorOpen, totalOpen int
+	if err := tx.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE proposed_by=$1),
+		count(*)
+		FROM remote_approval_proposals
+		WHERE status='awaiting_approval' AND expires_at > now()`, p.ProposedBy).Scan(&actorOpen, &totalOpen); err != nil {
+		return nil, err
+	}
+	if actorOpen >= MaxPendingRemoteApprovalProposalsPerActor || totalOpen >= MaxPendingRemoteApprovalProposals {
+		return nil, ErrTooManyProposals
 	}
 	required := p.Required
 	if p.ScopeType == models.ScopeClient && required != nil && !*required {
@@ -316,8 +706,50 @@ func (s *Store) GetRemoteApprovalProposal(ctx context.Context, id string) (*mode
 	return scanRemoteApprovalProposal(s.pool.QueryRow(ctx, `SELECT `+remoteApprovalProposalCols+` FROM remote_approval_proposals WHERE id=$1`, id))
 }
 
-// ListRemoteApprovalProposals returns proposals, pending first then most recent.
-func (s *Store) ListRemoteApprovalProposals(ctx context.Context, status string, limit int) ([]models.RemoteApprovalProposal, error) {
+// remoteApprovalProposalVisibleSQL filters proposals in SQL before LIMIT using
+// the exact complete-control semantics of ScopeAllowedForUser and agentVisible.
+// Parameter $1 is scopeArg(scopeUserID) (NULL when unrestricted).
+const remoteApprovalProposalVisibleSQL = `($1::uuid IS NULL
+	OR NOT EXISTS (SELECT 1 FROM user_scopes WHERE user_id = $1)
+	OR (p.scope_type = 'client'
+		AND EXISTS (SELECT 1 FROM clients c WHERE c.id = p.target_id)
+		AND EXISTS (SELECT 1 FROM user_scopes us WHERE us.user_id = $1 AND us.scope_type = 'client' AND us.scope_id = p.target_id))
+	OR (p.scope_type = 'site'
+		AND EXISTS (SELECT 1 FROM sites si WHERE si.id = p.target_id)
+		AND EXISTS (SELECT 1 FROM user_scopes us WHERE us.user_id = $1 AND (
+			(us.scope_type = 'site' AND us.scope_id = p.target_id)
+			OR (us.scope_type = 'client' AND us.scope_id = (SELECT client_id FROM sites WHERE id = p.target_id)))))
+	OR (p.scope_type = 'group'
+		AND EXISTS (SELECT 1 FROM device_groups g WHERE g.id = p.target_id)
+		AND EXISTS (SELECT 1 FROM user_scopes us WHERE us.user_id = $1 AND (
+			(us.scope_type = 'group' AND us.scope_id = p.target_id)
+			OR (us.scope_type = 'site' AND us.scope_id = (SELECT site_id FROM device_groups WHERE id = p.target_id))
+			OR (us.scope_type = 'client' AND us.scope_id = (SELECT si.client_id FROM device_groups g JOIN sites si ON si.id = g.site_id WHERE g.id = p.target_id)))))
+	OR (p.scope_type = 'agent'
+		AND cardinality(p.agent_ids) > 0
+		AND NOT EXISTS (
+			SELECT 1 FROM unnest(p.agent_ids) AS aid
+			WHERE NOT EXISTS (
+				SELECT 1 FROM agents a WHERE a.id = aid AND EXISTS (
+					SELECT 1 FROM user_scopes us WHERE us.user_id = $1 AND (
+						(us.scope_type = 'agent'  AND us.scope_id = a.id)
+						OR (us.scope_type = 'group'  AND us.scope_id = a.group_id)
+						OR (us.scope_type = 'site'   AND us.scope_id = a.site_id)
+						OR (us.scope_type = 'client' AND us.scope_id = (SELECT s.client_id FROM sites s WHERE s.id = a.site_id))
+					)
+				)
+			)
+		))
+)`
+
+// ListRemoteApprovalProposalsForUser returns proposals visible to scopeUserID
+// (empty = unrestricted) and within allowedScopes, applying both tenant scope
+// and scope-type filtering in SQL BEFORE LIMIT so no tenant can starve another
+// and no full-fleet scan is needed.
+func (s *Store) ListRemoteApprovalProposalsForUser(ctx context.Context, scopeUserID, status string, allowedScopes []string, limit int) ([]models.RemoteApprovalProposal, error) {
+	if len(allowedScopes) == 0 {
+		return []models.RemoteApprovalProposal{}, nil
+	}
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
@@ -326,11 +758,23 @@ func (s *Store) ListRemoteApprovalProposals(ctx context.Context, status string, 
 		err  error
 	)
 	if status != "" {
-		rows, err = s.pool.Query(ctx, `SELECT `+remoteApprovalProposalCols+` FROM remote_approval_proposals
-			WHERE status=$1 ORDER BY created_at DESC LIMIT $2`, status, limit)
+		extra := ""
+		if status == "awaiting_approval" {
+			extra = " AND p.expires_at > now()"
+		}
+		rows, err = s.pool.Query(ctx, `SELECT `+remoteApprovalProposalCols+` FROM remote_approval_proposals p
+			WHERE `+remoteApprovalProposalVisibleSQL+`
+			  AND p.scope_type = ANY($2::text[])
+			  AND p.status = $3`+extra+`
+			ORDER BY p.created_at DESC LIMIT $4`,
+			scopeArg(scopeUserID), allowedScopes, status, limit)
 	} else {
-		rows, err = s.pool.Query(ctx, `SELECT `+remoteApprovalProposalCols+` FROM remote_approval_proposals
-			ORDER BY (status = 'awaiting_approval') DESC, created_at DESC LIMIT $1`, limit)
+		rows, err = s.pool.Query(ctx, `SELECT `+remoteApprovalProposalCols+` FROM remote_approval_proposals p
+			WHERE `+remoteApprovalProposalVisibleSQL+`
+			  AND p.scope_type = ANY($2::text[])
+			  AND (p.status <> 'awaiting_approval' OR p.expires_at > now())
+			ORDER BY (p.status = 'awaiting_approval') DESC, p.created_at DESC LIMIT $3`,
+			scopeArg(scopeUserID), allowedScopes, limit)
 	}
 	if err != nil {
 		return nil, err
@@ -347,12 +791,148 @@ func (s *Store) ListRemoteApprovalProposals(ctx context.Context, status string, 
 	return out, rows.Err()
 }
 
-// ClaimRemoteApprovalProposal atomically transitions one waiting proposal to
-// approved for a single caller so concurrent approvals cannot apply twice.
+// ListRemoteApprovalProposals returns proposals without user scope filtering.
+func (s *Store) ListRemoteApprovalProposals(ctx context.Context, status string, limit int) ([]models.RemoteApprovalProposal, error) {
+	allScopes := []string{models.ScopeClient, models.ScopeSite, models.ScopeGroup, models.ScopeAgent}
+	return s.ListRemoteApprovalProposalsForUser(ctx, "", status, allScopes, limit)
+}
+
+// ApplyRemoteApprovalProposal atomically claims a waiting proposal, locks its
+// target row(s) FOR UPDATE, re-verifies target existence, tenant scope, and
+// ancestor protection, applies the remote_approval_required update, and marks
+// the proposal completed — all in a single database transaction so proposals
+// never stall in an intermediate 'approved' state and TOCTOU races are closed.
+func (s *Store) ApplyRemoteApprovalProposal(ctx context.Context, id, decidedBy, scopeUserID string) (*RemoteApprovalApplyResult, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		p       models.RemoteApprovalProposal
+		rawRes  []byte
+		expired bool
+	)
+	err = tx.QueryRow(ctx, `SELECT `+remoteApprovalProposalCols+`, (expires_at <= now())
+		FROM remote_approval_proposals WHERE id=$1 FOR UPDATE`, id).Scan(
+		&p.ID, &p.ScopeType, &p.TargetID, &p.AgentIDs, &p.Required, &p.Reason, &p.Status,
+		&p.ProposedBy, &p.DecidedBy, &rawRes, &p.CreatedAt, &p.ExpiresAt, &p.DecidedAt, &expired)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if p.AgentIDs == nil {
+		p.AgentIDs = []string{}
+	}
+	p.Result = json.RawMessage(rawRes)
+	if p.Status != "awaiting_approval" {
+		return nil, ErrConflict
+	}
+	if expired {
+		if _, err := tx.Exec(ctx, `UPDATE remote_approval_proposals
+			SET status='rejected', decided_by='system:expired', decided_at=now()
+			WHERE id=$1 AND status='awaiting_approval'`, id); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+		return nil, ErrConflict
+	}
+
+	res := &RemoteApprovalApplyResult{}
+	var resultPayload any
+	switch p.ScopeType {
+	case models.ScopeClient, models.ScopeSite, models.ScopeGroup:
+		if p.TargetID == nil || *p.TargetID == "" {
+			return nil, ErrNotFound
+		}
+		name, prev, err := lockScopeRemoteApprovalTx(ctx, tx, p.ScopeType, *p.TargetID)
+		if err != nil {
+			return nil, err
+		}
+		if scopeUserID != "" {
+			ok, err := scopeAllowedForUserTx(ctx, tx, scopeUserID, p.ScopeType, *p.TargetID)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, ErrNotFound
+			}
+			weakens, err := wouldWeakenAncestorApprovalTx(ctx, tx, scopeUserID, p.ScopeType, *p.TargetID, nil, p.Required)
+			if err != nil {
+				return nil, err
+			}
+			if weakens {
+				return nil, ErrAncestorApprovalRequired
+			}
+		}
+		applied, err := updateScopeRemoteApprovalTx(ctx, tx, p.ScopeType, *p.TargetID, p.Required)
+		if err != nil {
+			return nil, err
+		}
+		res.TargetName = name
+		res.Previous = prev
+		res.AppliedValue = applied
+		resultPayload = map[string]any{"scope_type": p.ScopeType, "target_id": *p.TargetID}
+	case models.ScopeAgent:
+		if len(p.AgentIDs) == 0 {
+			return nil, ErrNotFound
+		}
+		changes, err := lockScopedAgentsForApprovalTx(ctx, tx, p.AgentIDs, scopeUserID)
+		if err != nil {
+			return nil, err
+		}
+		if scopeUserID != "" {
+			weakens, err := wouldWeakenAncestorApprovalTx(ctx, tx, scopeUserID, models.ScopeAgent, "", p.AgentIDs, p.Required)
+			if err != nil {
+				return nil, err
+			}
+			if weakens {
+				return nil, ErrAncestorApprovalRequired
+			}
+		}
+		ct, err := tx.Exec(ctx, `UPDATE agents SET remote_approval_required=$2 WHERE id = ANY($1::uuid[])`, p.AgentIDs, p.Required)
+		if err != nil {
+			return nil, err
+		}
+		if ct.RowsAffected() != int64(len(p.AgentIDs)) {
+			return nil, ErrNotFound
+		}
+		res.AgentChanges = changes
+		res.AppliedValue = p.Required
+		resultPayload = map[string]any{"updated": len(changes)}
+	default:
+		return nil, fmt.Errorf("invalid proposal scope: %s", p.ScopeType)
+	}
+
+	body, err := json.Marshal(resultPayload)
+	if err != nil {
+		return nil, err
+	}
+	completed, err := scanRemoteApprovalProposal(tx.QueryRow(ctx, `UPDATE remote_approval_proposals
+		SET status='completed', decided_by=$2, decided_at=now(), result=$3
+		WHERE id=$1 AND status='awaiting_approval' RETURNING `+remoteApprovalProposalCols,
+		id, decidedBy, body))
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	res.Proposal = completed
+	return res, nil
+}
+
+// ClaimRemoteApprovalProposal atomically transitions one non-expired waiting
+// proposal to approved for a single caller.
 func (s *Store) ClaimRemoteApprovalProposal(ctx context.Context, id, decidedBy string) (*models.RemoteApprovalProposal, error) {
 	p, err := scanRemoteApprovalProposal(s.pool.QueryRow(ctx, `UPDATE remote_approval_proposals
 		SET status='approved', decided_by=$2, decided_at=now()
-		WHERE id=$1 AND status='awaiting_approval' RETURNING `+remoteApprovalProposalCols, id, decidedBy))
+		WHERE id=$1 AND status='awaiting_approval' AND expires_at > now() RETURNING `+remoteApprovalProposalCols, id, decidedBy))
 	if errors.Is(err, ErrNotFound) {
 		if _, getErr := s.GetRemoteApprovalProposal(ctx, id); getErr == nil {
 			return nil, ErrConflict
@@ -374,11 +954,12 @@ func (s *Store) FinishRemoteApprovalProposal(ctx context.Context, id, status str
 	return err
 }
 
-// RejectRemoteApprovalProposal discards a waiting proposal without applying it.
+// RejectRemoteApprovalProposal discards a non-expired waiting proposal without
+// applying it.
 func (s *Store) RejectRemoteApprovalProposal(ctx context.Context, id, decidedBy string) error {
 	ct, err := s.pool.Exec(ctx, `UPDATE remote_approval_proposals
 		SET status='rejected', decided_by=$2, decided_at=$3
-		WHERE id=$1 AND status='awaiting_approval'`, id, decidedBy, time.Now())
+		WHERE id=$1 AND status='awaiting_approval' AND expires_at > now()`, id, decidedBy, time.Now())
 	if err != nil {
 		return err
 	}
@@ -389,4 +970,42 @@ func (s *Store) RejectRemoteApprovalProposal(ctx context.Context, id, decidedBy 
 		return ErrConflict
 	}
 	return nil
+}
+
+// rejectProposalsForClientTx auto-rejects any waiting proposals targeting the
+// deleted client, its sites, or its departments so orphaned proposals do not
+// linger in reviewers' queues.
+func rejectProposalsForClientTx(ctx context.Context, tx pgx.Tx, clientID string) error {
+	_, err := tx.Exec(ctx, `UPDATE remote_approval_proposals
+		SET status='rejected', decided_by='system:target_deleted', decided_at=now()
+		WHERE status='awaiting_approval' AND (
+			(scope_type='client' AND target_id=$1::uuid)
+			OR (scope_type='site' AND target_id IN (SELECT id FROM sites WHERE client_id=$1::uuid))
+			OR (scope_type='group' AND target_id IN (SELECT g.id FROM device_groups g JOIN sites s ON s.id=g.site_id WHERE s.client_id=$1::uuid))
+		)`, clientID)
+	return err
+}
+
+func rejectProposalsForSiteTx(ctx context.Context, tx pgx.Tx, siteID string) error {
+	_, err := tx.Exec(ctx, `UPDATE remote_approval_proposals
+		SET status='rejected', decided_by='system:target_deleted', decided_at=now()
+		WHERE status='awaiting_approval' AND (
+			(scope_type='site' AND target_id=$1::uuid)
+			OR (scope_type='group' AND target_id IN (SELECT id FROM device_groups WHERE site_id=$1::uuid))
+		)`, siteID)
+	return err
+}
+
+func rejectProposalsForGroupTx(ctx context.Context, tx pgx.Tx, groupID string) error {
+	_, err := tx.Exec(ctx, `UPDATE remote_approval_proposals
+		SET status='rejected', decided_by='system:target_deleted', decided_at=now()
+		WHERE status='awaiting_approval' AND scope_type='group' AND target_id=$1::uuid`, groupID)
+	return err
+}
+
+func rejectProposalsForAgentTx(ctx context.Context, tx pgx.Tx, agentID string) error {
+	_, err := tx.Exec(ctx, `UPDATE remote_approval_proposals
+		SET status='rejected', decided_by='system:target_deleted', decided_at=now()
+		WHERE status='awaiting_approval' AND scope_type='agent' AND $1::uuid = ANY(agent_ids)`, agentID)
+	return err
 }

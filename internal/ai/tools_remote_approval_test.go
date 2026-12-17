@@ -91,6 +91,8 @@ func TestProposeRemoteApprovalValidationAndPermission(t *testing.T) {
 		{"bad target uuid", `{"scope_type":"site","target_id":"not-a-uuid","policy":"required","reason":"ok"}`, "invalid target_id"},
 		{"empty agent_ids", `{"scope_type":"agent","agent_ids":[],"policy":"required","reason":"ok"}`, "agent_ids is empty"},
 		{"bad agent uuid", `{"scope_type":"agent","agent_ids":["not-a-uuid"],"policy":"required","reason":"ok"}`, "invalid device id"},
+		{"trailing json", `{"scope_type":"site","target_id":"11111111-1111-1111-1111-111111111111","policy":"required","reason":"ok"}{"extra":1}`, "trailing data"},
+		{"bidi control only reason", `{"scope_type":"site","target_id":"11111111-1111-1111-1111-111111111111","policy":"required","reason":"\u202e\u2066\u0000\n\t"}`, "reason is required"},
 	}
 	for _, tcCase := range cases {
 		t.Run(tcCase.name, func(t *testing.T) {
@@ -99,5 +101,16 @@ func TestProposeRemoteApprovalValidationAndPermission(t *testing.T) {
 				t.Fatalf("args=%s -> got %s, want substring %q", tcCase.args, out, tcCase.want)
 			}
 		})
+	}
+}
+
+func TestCleanRemoteTextStripsBidiAndControl(t *testing.T) {
+	in := "  Allow \u202ekiosk\u202c\x00\n\t  remote\u2066 access  "
+	got := models.CleanRemoteText(in, 0)
+	if got != "Allow kiosk remote access" {
+		t.Fatalf("CleanRemoteText(%q) = %q, want %q", in, got, "Allow kiosk remote access")
+	}
+	if capped := models.CleanRemoteText("abcdef", 4); capped != "abcd" {
+		t.Fatalf("CleanRemoteText cap = %q, want %q", capped, "abcd")
 	}
 }
