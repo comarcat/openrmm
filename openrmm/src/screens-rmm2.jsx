@@ -2874,7 +2874,7 @@ function RemoteChatLogoControl({ remote, canManage }) {
   return (
     <Field label={t('cfg.remoteChatLogo')} hint={t('cfg.remoteChatLogoHint')}>
       <div className="flex items-center gap-3 flex-wrap">
-        <div className="h-11 w-11 rounded-xl border border-line bg-elevated flex items-center justify-center overflow-hidden shrink-0">
+        <div className="h-11 w-11 rounded-xl border border-line bg-raised flex items-center justify-center overflow-hidden shrink-0">
           {previewUrl
             ? <img src={previewUrl} alt={t('cfg.remoteChatLogo')} className="max-h-9 max-w-9 object-contain" />
             : <Icon name="remote" size={18} className="text-brandhi" />}
