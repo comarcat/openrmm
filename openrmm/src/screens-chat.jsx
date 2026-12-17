@@ -352,7 +352,8 @@ function ProposedJob({ jobId, navigate }) {
         <button onClick={() => navigate('jobs', { focus: j.id })} className="text-[11.5px] text-muted hover:text-ink flex items-center gap-1 shrink-0">{t('chat.openInQueue')} <Icon name="external" size={12} /></button>
       </div>
       <div className="p-3.5 space-y-3">
-        <div className="text-[12.5px] text-ink font-medium">{j.description}</div>
+        <div className="text-[12.5px] text-ink font-medium flex items-center gap-2 flex-wrap">{j.description}{j.type === 'run_script' && (j.execution_mode === 'elevated' || isAwaiting) && <ExecutionModeBadge mode={j.execution_mode} size="sm" />}</div>
+        {isAwaiting && j.type === 'run_script' && <ExecutionModeNotice mode={j.execution_mode} />}
         {j.timeout_sec && (isAwaiting || j.timeout_sec !== 600) && <div className="text-[11.5px] text-faint">{t('jobs.timeoutValue', { duration: fmtDuration(j.timeout_sec) })}</div>}
         {auto && j.approved_by && <div className="text-[11.5px] text-brandhi" title={j.approved_by}>{t('chat.autonomyBasis', { basis: window.jobApprover ? window.jobApprover(j) : j.approved_by })}</div>}
         <CodeBlock code={j.script} shell={j.shell} dryRun={isAwaiting} maxHeight={200} />

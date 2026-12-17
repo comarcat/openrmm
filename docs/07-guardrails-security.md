@@ -331,9 +331,13 @@ silently omitted:
    permissions plus per-user Company/Site/Department/device access scope, enforced
    on read and write paths and on the AI/MCP surface. See *RBAC & per-user access
    scope* above.
-3. **Script sandboxing** — scripts run with the agent's privileges. Consider an
-   allowlist of vetted scripts, signing, or a constrained execution mode for
-   AI-authored scripts.
+3. ~~**Script sandboxing**~~ — **DONE**: scripts, tasks, script checks, and
+   jobs distinguish `sandboxed` (default for new items) from `elevated`, with
+   OS resource containment (Linux cgroup v2, Windows Job Objects, Unix
+   rlimits), OS-native unprivileged/Low-Integrity sandboxed workers,
+   endpoint-enforced local policies (`policy.json`), and offline Ed25519
+   script signing (`rmm-sign`). See
+   [Script privilege separation](26-script-privilege-separation.md).
 4. **Per-user quotas** are not implemented. Per-IP limits exist for auth, MCP and
    the authenticated API, but they are not usage/account quotas.
 5. ~~**Relay authorization & native E2E encryption**~~ — **DONE**: role-specific

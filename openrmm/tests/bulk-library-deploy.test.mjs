@@ -34,7 +34,7 @@ function harness({ perms } = {}) {
     cx: (...v) => v.filter(Boolean).join(' '),
     api: { async createBulkJob(body) { calls.push({ name: 'createBulkJob', body: JSON.parse(JSON.stringify(body)) }); return { count: 2, companies: 1 }; } },
     jobTimeoutValid: () => true,
-    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button', 'Icon', 'OsIcon', 'CodeEditor', 'CodeBlock', 'Combobox', 'JobTimeoutField'].map((n) => [n, n])),
+    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button', 'Icon', 'OsIcon', 'CodeEditor', 'CodeBlock', 'Combobox', 'JobTimeoutField', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(source, { loader: 'jsx' }).code, sandbox);
@@ -64,7 +64,7 @@ test('typed text is still sent as before', async () => {
   ui.find((n) => n.type === 'CodeEditor')[0].props.onChange('echo hi'); ui.render();
   await ui.submit();
   const { body } = ui.calls.find((c) => c.name === 'createBulkJob');
-  assert.deepEqual(body, { agent_ids: ['dev-1', 'dev-2'], shell: 'bash', script: 'echo hi', description: 'deploy.defaultDesc {"devices":"bulk.devices:2"}' });
+  assert.deepEqual(body, { agent_ids: ['dev-1', 'dev-2'], shell: 'bash', script: 'echo hi', description: 'deploy.defaultDesc {"devices":"bulk.devices:2"}', execution_mode: 'sandboxed' });
 });
 
 test('a saved script is deployed by id, with its parameters, and its variables are named', async () => {

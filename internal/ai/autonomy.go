@@ -538,7 +538,8 @@ func queryDevice(ctx context.Context, tc ToolContext, args json.RawMessage) Tool
 		raw, _ := json.Marshal(req)
 		j, err := tc.Jobs.StartAutonomous(ctx, &models.Job{
 			AgentID: in.AgentID, Type: models.JobDeviceQuery, Description: label, Script: string(raw),
-			CreatedBy: tc.principal(), Autonomy: models.AutonomyQuery,
+			ExecutionMode: models.ExecSandboxed, // built-in read-only code; no script runs
+			CreatedBy:     tc.principal(), Autonomy: models.AutonomyQuery,
 		}, "autonomy: "+autonomyPermission(tc.channel(), ClassDeviceQuery), "", queryLimits)
 		switch {
 		case errors.Is(err, store.ErrRateLimited):
@@ -664,11 +665,22 @@ func runPreapprovedAction(ctx context.Context, tc ToolContext, args json.RawMess
 		}
 		scriptID := sc.ID
 		basis := "pre-approved by " + deref(sc.AIReleasedBy) + " (hash " + sc.AIReleasedHash[:12] + ")"
-		j, err := tc.Jobs.StartAutonomous(ctx, &models.Job{
+		autoJob := &models.Job{
 			AgentID: in.AgentID, Type: models.JobRunScript, Description: label, Shell: sc.Shell, Script: sc.Body,
 			TimeoutSec: timeoutSec, CreatedBy: tc.principal(), Autonomy: models.AutonomyPreapproved,
 			ScriptID: &scriptID, Params: params, Variables: sc.Variables,
-		}, basis, sc.AIReleasedHash, runLimits)
+			// The released script's own mode. The release is bound to it
+			// (Script.ContentHashNow), so this is the mode a person released.
+			ExecutionMode: sc.ExecutionMode,
+		}
+		if sc.SignatureCurrent() {
+			if payload, perr := sc.SigningPayload(); perr == nil {
+				autoJob.ScriptSignature = sc.Signature
+				autoJob.ScriptParamDefs = payload.Params
+				autoJob.ScriptVarNames = payload.Variables
+			}
+		}
+		j, err := tc.Jobs.StartAutonomous(ctx, autoJob, basis, sc.AIReleasedHash, runLimits)
 		switch {
 		case errors.Is(err, store.ErrRateLimited):
 			why = "the limit on automatic actions was reached"

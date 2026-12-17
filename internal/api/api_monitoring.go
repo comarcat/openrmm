@@ -765,16 +765,27 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 	tid := t.ID
 	queued := 0
 	for _, id := range ids {
-		if _, err := s.jobs.RunAutomatedWithTimeout(r.Context(), id, shell, script, "task: "+t.Name+" (manual run)", &tid, t.TimeoutSec, library); err != nil {
+		if _, err := s.jobs.RunAutomatedWithTimeout(r.Context(), id, shell, script, "task: "+t.Name+" (manual run)", &tid, t.TimeoutSec, t.ExecutionMode, library); err != nil {
 			log.Printf("run task %s on %s: %v", t.ID, id, err)
 			continue
 		}
 		queued++
 	}
 	if queued > 0 {
-		_ = s.store.AddAudit(r.Context(), actorOf(r), "task.start", t.ID, alertAuditDetail(map[string]any{"name": t.Name, "queued": queued, "timeout_sec": t.TimeoutSec}))
+		_ = s.store.AddAudit(r.Context(), actorOf(r), "task.start", t.ID, alertAuditDetail(map[string]any{"name": t.Name, "queued": queued, "timeout_sec": t.TimeoutSec, "execution_mode": effectiveTaskMode(t, library)}))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"queued": queued})
+}
+
+// effectiveTaskMode is the mode a task's jobs run in: the task's own, lowered to
+// sandboxed when the library script it runs is. It is what jobs.runAutomated
+// applies, stated here for the audit record.
+func effectiveTaskMode(t *models.Task, library *models.Script) string {
+	mode := models.StoredExecutionMode(t.ExecutionMode)
+	if library != nil {
+		mode = models.LeastPrivileged(mode, library.ExecutionMode)
+	}
+	return mode
 }
 
 // ---------- alerts ----------

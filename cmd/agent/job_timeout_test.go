@@ -46,7 +46,7 @@ func TestRunJobEnforcesConfiguredTimeout(t *testing.T) {
 	t.Cleanup(func() { jobTimeout = prevTimeout })
 
 	prevScript := runJobScript
-	runJobScript = func(ctx context.Context, _, _ string) (int, string, string) {
+	runJobScript = func(ctx context.Context, _ scriptSpec) (int, string, string) {
 		<-ctx.Done()
 		return 0, "partial", "working"
 	}
@@ -81,7 +81,7 @@ func TestRunJobSucceedsBeforeDeadline(t *testing.T) {
 	t.Cleanup(func() { jobTimeout = prevTimeout })
 
 	prevScript := runJobScript
-	runJobScript = func(ctx context.Context, _, _ string) (int, string, string) {
+	runJobScript = func(ctx context.Context, _ scriptSpec) (int, string, string) {
 		if _, ok := ctx.Deadline(); !ok {
 			return 1, "", "missing deadline"
 		}

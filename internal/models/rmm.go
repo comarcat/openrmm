@@ -229,15 +229,19 @@ const (
 
 // Script is a reusable script in the library.
 type Script struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Category    string    `json:"category"`
-	Shell       string    `json:"shell"`
-	Body        string    `json:"body"`
-	DefaultArgs string    `json:"default_args"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Category    string `json:"category"`
+	Shell       string `json:"shell"`
+	Body        string `json:"body"`
+	DefaultArgs string `json:"default_args"`
+	// ExecutionMode is the privilege tier every run of this script gets:
+	// sandboxed or elevated (execution_mode.go). A new script is sandboxed
+	// unless its author says otherwise; one saved before the field is elevated.
+	ExecutionMode string    `json:"execution_mode"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 	// Params are the values a caller may supply, each with a closed set of
 	// accepted values. They reach the device as OPENRMM_PARAM_<NAME>
 	// environment variables, never pasted into the body.
@@ -256,6 +260,14 @@ type Script struct {
 	AIReleasedHash string     `json:"ai_released_hash,omitempty"`
 	// AIReleased is computed: a release whose hash still matches the content.
 	AIReleased bool `json:"ai_released"`
+	// Offline Ed25519 signature (RFC #349 Phase 3), bound to ContentHashNow.
+	// Any edit to shell, body, params, variables or execution_mode clears it.
+	Signature  string     `json:"signature,omitempty"`
+	SignedHash string     `json:"signed_hash,omitempty"`
+	SignedBy   *string    `json:"signed_by,omitempty"`
+	SignedAt   *time.Time `json:"signed_at,omitempty"`
+	// Signed is computed: a stored signature whose hash still matches content.
+	Signed bool `json:"signed"`
 	// ProposedBy is set when AI Chat or MCP proposed the script ("ai:…",
 	// "mcp:…"). Until ApprovedBy is set the script is Pending: it cannot run,
 	// be scheduled or be released for AI autonomy.
@@ -341,6 +353,9 @@ type Check struct {
 	Hysteresis     float64         `json:"hysteresis"`
 	CooldownSec    int             `json:"cooldown_sec"`
 	TimeoutSec     int             `json:"timeout_sec"`
+	// ExecutionMode is the privilege tier a script check runs in. The other
+	// check types run built-in code in the agent and ignore it.
+	ExecutionMode string `json:"execution_mode"`
 	// TimeoutPolicy is how a missed deadline counts toward failure_count.
 	// count (the default) records one failure; ignore leaves the streak alone.
 	// A late result for a run that already timed out never adds a second one.
@@ -438,8 +453,12 @@ type Task struct {
 	Timezone string `json:"timezone"`
 	// TimeoutSec is the maximum execution time in seconds for each job this
 	// task creates (5..86400, default 600).
-	TimeoutSec int  `json:"timeout_sec"`
-	Enabled    bool `json:"enabled"`
+	TimeoutSec int `json:"timeout_sec"`
+	// ExecutionMode is the privilege tier each job this task creates runs in.
+	// When the task runs a library script, the less privileged of the two
+	// applies (LeastPrivileged).
+	ExecutionMode string `json:"execution_mode"`
+	Enabled       bool   `json:"enabled"`
 	// TriggerCheckIDs are the checks a task whose ScheduleKind is
 	// ScheduleCheckFailure runs for. TriggerOnWarning also starts it on a
 	// warning; TriggerCooldownSec is the least time between two runs for the

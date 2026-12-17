@@ -245,6 +245,8 @@ func TestConfigAuditFieldsCoverEveryEditableField(t *testing.T) {
 		"instances": true, "summary": true, "content_hash": true, "pending": true,
 		// A library script's AI release has its own audited action.
 		"ai_released_by": true, "ai_released_at": true, "ai_released_hash": true, "ai_released": true,
+		// A library script's offline Ed25519 signature has its own audited actions.
+		"signature": true, "signed_hash": true, "signed_by": true, "signed_at": true, "signed": true,
 	}
 	for _, tc := range []struct {
 		name   string

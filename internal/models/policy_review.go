@@ -46,6 +46,7 @@ func (r *PolicyReview) Seal() {
 	type task struct {
 		ID, Name, Shell, Script, ScheduleKind, Timezone, ProposedBy, ApprovedBy string
 		ScriptID                                                                string
+		ExecutionMode                                                           string
 		IntervalSec, RunAtMinute, DaysOfWeek, TimeoutSec                        int
 		RunAtMinutes                                                            []int
 		Enabled                                                                 bool
@@ -59,6 +60,7 @@ func (r *PolicyReview) Seal() {
 		Hysteresis                             float64
 		CooldownSec, TimeoutSec                int
 		TimeoutPolicy                          string
+		ExecutionMode                          string
 		Enabled                                bool
 	}
 	tasks := make([]task, 0, len(r.Tasks))
@@ -71,7 +73,7 @@ func (r *PolicyReview) Seal() {
 			scriptID = *t.ScriptID
 		}
 		tasks = append(tasks, task{t.ID, t.Name, t.Shell, t.Script, t.ScheduleKind, t.Timezone, t.ProposedBy, t.ApprovedBy,
-			scriptID, t.IntervalSec, t.RunAtMinute, t.DaysOfWeek, t.TimeoutSec, slices.Clone(t.RunAtMinutes), t.Enabled})
+			scriptID, t.ExecutionMode, t.IntervalSec, t.RunAtMinute, t.DaysOfWeek, t.TimeoutSec, slices.Clone(t.RunAtMinutes), t.Enabled})
 	}
 	checks := make([]check, 0, len(r.Checks))
 	for _, c := range r.Checks {
@@ -80,11 +82,11 @@ func (r *PolicyReview) Seal() {
 		}
 		checks = append(checks, check{c.ID, c.Type, c.Name, c.ProposedBy, c.ApprovedBy, canonicalJSON(c.Config),
 			threshold(c.WarnThreshold), threshold(c.ErrThreshold), c.IntervalSec, c.FailureCount,
-			c.RecoveryCount, c.Hysteresis, c.CooldownSec, c.TimeoutSec, c.TimeoutPolicy, c.Enabled})
+			c.RecoveryCount, c.Hysteresis, c.CooldownSec, c.TimeoutSec, c.TimeoutPolicy, c.ExecutionMode, c.Enabled})
 	}
 	type checkFailureTask struct {
 		ID, Name, Shell, Script, ProposedBy, ApprovedBy string
-		ScriptID                                        string
+		ScriptID, ExecutionMode                         string
 		TriggerCheckIDs                                 []string
 		TriggerOnWarning                                bool
 		TriggerCooldownSec, TriggerMaxRuns, TimeoutSec  int
@@ -99,7 +101,7 @@ func (r *PolicyReview) Seal() {
 		triggers := slices.Clone(t.TriggerCheckIDs)
 		sort.Strings(triggers)
 		cfTasks = append(cfTasks, checkFailureTask{t.ID, t.Name, t.Shell, t.Script, t.ProposedBy, t.ApprovedBy,
-			scriptID, triggers, t.TriggerOnWarning, t.TriggerCooldownSec, t.TriggerMaxRuns, t.TimeoutSec, t.Enabled})
+			scriptID, t.ExecutionMode, triggers, t.TriggerOnWarning, t.TriggerCooldownSec, t.TriggerMaxRuns, t.TimeoutSec, t.Enabled})
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
 	sort.Slice(checks, func(i, j int) bool { return checks[i].ID < checks[j].ID })

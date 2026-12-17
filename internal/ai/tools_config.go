@@ -147,6 +147,8 @@ type proposedTaskArgs struct {
 	RunAtMinutes []int                     `json:"run_at_minutes"`
 	Timezone     string                    `json:"timezone"`
 	TimeoutSec   models.OptionalTimeoutSec `json:"timeout_sec"`
+	// ExecutionMode is the privilege tier each run uses. Omitted, sandboxed.
+	ExecutionMode models.OptionalExecutionMode `json:"execution_mode"`
 	// on_check_failure only (propose_task): the checks it runs for.
 	TriggerCheckIDs    []string `json:"trigger_check_ids"`
 	TriggerOnWarning   bool     `json:"trigger_on_warning"`
@@ -176,6 +178,7 @@ func (in proposedTaskArgs) task(tc ToolContext) (*models.Task, error) {
 		ScheduleKind: in.ScheduleKind, IntervalSec: in.IntervalSec,
 		RunAtMinute: in.RunAtMinute, DaysOfWeek: in.DaysOfWeek, RunAtMinutes: in.RunAtMinutes,
 		Timezone: in.Timezone, TimeoutSec: timeoutSec,
+		ExecutionMode:   in.ExecutionMode.Resolve(models.DefaultExecutionMode),
 		TriggerCheckIDs: in.TriggerCheckIDs, TriggerOnWarning: in.TriggerOnWarning,
 		TriggerCooldownSec: in.TriggerCooldownSec, TriggerMaxRuns: in.TriggerMaxRuns,
 		// Not negotiable, and not a default the model can override: the schema
@@ -224,6 +227,7 @@ func proposeTask(ctx context.Context, tc ToolContext, args json.RawMessage) (any
 		out = saved
 		tc.auditProposal(ctx, st, "task.propose", saved.ID, proposalTargetAudit(map[string]any{
 			"name": saved.Name, "shell": saved.Shell, "schedule_kind": saved.ScheduleKind, "timeout_sec": saved.TimeoutSec,
+			"execution_mode": saved.ExecutionMode,
 		}, agentID, policyID))
 		return nil
 	})
@@ -254,6 +258,8 @@ type proposedCheckArgs struct {
 	ErrThreshold  *float64        `json:"err_threshold"`
 	IntervalSec   int             `json:"interval_sec"`
 	TimeoutPolicy string          `json:"timeout_policy"`
+	// ExecutionMode applies to script checks. Omitted, sandboxed.
+	ExecutionMode models.OptionalExecutionMode `json:"execution_mode"`
 }
 
 // check builds the proposed check, switched off and attributed, through the
@@ -263,9 +269,13 @@ func (in proposedCheckArgs) check(tc ToolContext, agentID, policyID *string) (*m
 	if canonical, ok := legacyCheckTypes[in.Type]; ok {
 		in.Type = canonical
 	}
+	if in.ExecutionMode.Set && in.Type != models.CheckScript && in.ExecutionMode.Value == models.ExecElevated {
+		return nil, fmt.Errorf("execution_mode applies to script checks only: a %s check runs no script", in.Type)
+	}
 	c := &models.Check{
-		Attachments: []models.Attachment{{AgentID: agentID, PolicyID: policyID, AddedBy: tc.proposalActor()}},
-		Type:        in.Type, Name: in.Name, Config: in.Config,
+		ExecutionMode: in.ExecutionMode.Resolve(models.DefaultExecutionMode),
+		Attachments:   []models.Attachment{{AgentID: agentID, PolicyID: policyID, AddedBy: tc.proposalActor()}},
+		Type:          in.Type, Name: in.Name, Config: in.Config,
 		WarnThreshold: in.WarnThreshold, ErrThreshold: in.ErrThreshold,
 		IntervalSec: in.IntervalSec,
 		Enabled:     false,
@@ -313,6 +323,7 @@ func proposeCheck(ctx context.Context, tc ToolContext, args json.RawMessage) (an
 		out = saved
 		tc.auditProposal(ctx, st, "check.propose", saved.ID, proposalTargetAudit(map[string]any{
 			"name": saved.Name, "type": saved.Type, "interval_sec": saved.IntervalSec,
+			"execution_mode": saved.ExecutionMode,
 		}, agentID, policyID))
 		return nil
 	})

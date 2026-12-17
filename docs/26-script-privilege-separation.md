@@ -1,0 +1,294 @@
+# 26 — Script Privilege Separation, Sandboxing, and Offline Signing
+
+OpenRMM separates routine script execution from administrative changes across
+three layers (RFC #349):
+
+1. **Execution modes (`sandboxed` vs. `elevated`) and OS resource containment** —
+   every library script, scheduled task, script check, and job declares whether
+   it runs sandboxed or with full service-account privileges, and every run is
+   bounded in processes, memory, and lifetime.
+2. **OS-native sandboxed worker isolation** — `sandboxed` runs execute inside an
+   unprivileged or restricted OS worker with isolated temporary storage,
+   sanitized environment, agent state-directory denial, and orphan cleanup on
+   exit.
+3. **Endpoint-enforced local policy and offline Ed25519 script signing** —
+   hardened endpoints can enforce a local `policy.json` (never writable by the
+   server) that disables scripts entirely (`read_only`), blocks elevated scripts
+   (`sandbox_only`), or requires an offline Ed25519 signature for elevated or
+   all library scripts (`signed_elevated_only`, `allow_adhoc_scripts: false`).
+
+## Execution modes
+
+| Mode | Purpose | Default for |
+|------|---------|-------------|
+| `sandboxed` | Read-only checks, diagnostics, non-administrative automation | All newly created library scripts, tasks, script checks, and ad-hoc jobs |
+| `elevated` | Administrative operations requiring `SYSTEM` (Windows) or `root` (Linux / macOS) | Pre-0.15 rows preserved on upgrade; explicit operator choice; high-level admin AI tools (`reboot_device`, `restart_service`, `install_patches`, etc.) |
+
+### Key invariants
+
+- **No silent privilege elevation on upgrade or omission:** migration `052`
+  preserves pre-0.15 scripts, tasks, script checks, and script jobs as
+  `elevated` so existing automation does not break. New creations omit or set
+  `execution_mode: "sandboxed"` by default; running `elevated` is always an
+  explicit choice shown prominently during approval and policy activation.
+- **Least-privileged composition for tasks:** when a scheduled task references a
+  library script, it runs with `LeastPrivileged(task.execution_mode,
+  script.execution_mode)` — `elevated` only when both the task and the script
+  are `elevated`.
+- **AI edit proposals are lower-only:** `propose_script_edit`,
+  `propose_task_edit`, and `propose_check_edit` may lower `execution_mode` from
+  `elevated` to `sandboxed`, never raise `sandboxed` to `elevated`.
+- **Held, not failed, on agents older than `0.15.0`:** an older agent would
+  ignore `execution_mode` and run a `sandboxed` script with full rights, so the
+  server never sends one. Nothing is refused and nothing fails: the job is
+  created (or approved) as usual and stays `pending`, the job carries
+  `requires_agent_version` (`"0.15.0"`) while it waits, and the console shows
+  "Update the agent to 0.15.0 or later" on the job and on the batch. It is sent
+  as soon as the device reports a version that enforces the mode, on the next
+  connection, with no action on the job. A downgrade after approval is held the
+  same way. This covers single runs, bulk batches (the devices that are up to
+  date run, the others wait) and scheduled task runs. `elevated` workloads keep
+  running on older agents during rollout. Two cases cannot wait and therefore do
+  say no: an autonomous AI run (it runs now or never) is refused with the same
+  message, and a sandboxed script check records an `unknown` result with the
+  message instead of running.
+
+## Resource containment
+
+Every script run (`sandboxed` and `elevated`) is bounded by the agent:
+
+- **Linux:** per-job cgroup v2 directory under `/sys/fs/cgroup/openrmm-scripts`
+  (kernel 5.7 or later, started with `CLONE_INTO_CGROUP`) with `pids.max`
+  (default `4096` tasks, a thread counts as one), `memory.max` (default 75% of
+  the machine's memory, never below 512 MiB, and none on a smaller machine),
+  `memory.oom.group=1` and `memory.swap.max=0`. Overridable per agent with
+  `RMM_SCRIPT_MAX_PROCESSES` and `RMM_SCRIPT_MAX_MEMORY_MB` (`0` removes a
+  limit; a value that is not a whole number is ignored and logged, so a typo
+  never silently removes a protection). When cgroup v2 is unavailable (cgroup
+  v1, an older kernel, a read-only `/sys/fs/cgroup` in a container) the agent
+  logs once that the limits are not in force and falls back to process-group
+  termination, plus `setrlimit` (`RLIMIT_AS` / `RLIMIT_NPROC`) for `sandboxed`
+  runs. If cgroup v2 is present and creating a job cgroup fails, `sandboxed`
+  fails closed while `elevated` logs a single warning and continues with
+  process-group cancellation.
+- **Windows:** per-job Windows Job Object with `ActiveProcessLimit` (default
+  `1024`), `JobMemoryLimit` (same default and overrides as Linux),
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and, for `sandboxed` runs,
+  `JOB_OBJECT_UILIMIT_ALL`. The process is started suspended and resumed only
+  once it is in the job. Failures fail closed for `sandboxed` runs.
+- **macOS / BSD:** dedicated process group (`setpgid`) plus `RLIMIT_NPROC` in
+  the sandboxed worker.
+- **Orphan process handling:** `elevated` runs preserve intentional background
+  helpers on normal exit (killing the whole tree on timeout, cancellation, or
+  agent exit). `sandboxed` runs terminate all remaining processes in the cgroup,
+  Job Object, or process group when the script exits.
+
+## OS-native sandboxed worker isolation
+
+### Linux
+
+- Launches via an internal self-exec helper (`rmm-agent -sandbox-exec`) with
+  configuration passed over an inherited pipe (never on the command line or
+  environment).
+- Drops root privileges to the configured unprivileged account (`RMM_SANDBOX_USER`,
+  default `openrmm-worker`, falling back to `nobody`), clearing supplementary
+  groups and rejecting UID/GID `0`.
+- Sets `PR_SET_NO_NEW_PRIVS` so setuid/setgid binaries and file capabilities
+  cannot elevate the worker.
+- Stages the script and sets `HOME` and `TMPDIR` inside an isolated `0700`
+  per-job temporary directory owned by the worker account and removed on exit.
+- Sanitizes the environment so agent credentials and internal `RMM_*` variables
+  never leak (only declared `OPENRMM_PARAM_*`, approved script variables, and
+  built-in `RMM_AGENT_*` / `RMM_CLIENT_*` / `RMM_SITE_*` / `RMM_CHECK_*` reach
+  the script).
+- Hardens `/etc/rmm-agent` to `0700` (`root:root`) with `0600` state files so
+  the unprivileged worker cannot read `state.json` or agent tokens.
+- **Opt-in network isolation (`network: "none"`):** creates an empty network
+  namespace (`CLONE_NEWNET`, loopback only) when requested by a script check or
+  local policy. Fails closed when the agent cannot unshare network namespaces.
+
+### macOS and BSD
+
+- Drops root privileges to `RMM_SANDBOX_USER` (default `_openrmm-worker`, falling
+  back to `nobody`), clearing supplementary groups and staging work in a
+  per-job `0700` directory.
+- Hardens `/etc/rmm-agent` to `0711` on macOS (traverse-only for non-root,
+  preserving the per-user remote-desktop session handoff in `remote-sessions/`)
+  while keeping `state.json` and outbox files `0600` root-owned.
+- Fails closed if `network: "none"` is requested (no Linux network namespaces).
+
+### Windows
+
+- Spawns `sandboxed` scripts with `CreateProcessAsUserW` using a restricted
+  token built via `CreateRestrictedToken`:
+  - `DISABLE_MAX_PRIVILEGE` strips every privilege from the token.
+  - Disables the administrative group SIDs (`BUILTIN\Administrators`,
+    Power Users, Backup Operators, Account Operators, Server Operators and
+    Enterprise Admins).
+  - Sets `SidsToRestrict` to `[Everyone, BUILTIN\Users, Authenticated Users,
+    RESTRICTED, <logon SID if present>, <per-job random SID>]` without
+    `WRITE_RESTRICTED`, so dual `AccessCheck` denies both reads and writes to
+    `SYSTEM`/`Administrators`-only paths such as `C:\ProgramData\rmm-agent`
+    while permitting read/execute of system binaries and DLLs.
+  - Lowers `TokenIntegrityLevel` to Low Integrity (`S-1-16-4096`) for OS-wide
+    No-Write-Up protection.
+  - Creates a per-job temporary directory with a protected DACL granting full
+    control only to `SYSTEM`, `Administrators`, the agent's own account and the
+    per-job random SID, plus a Low Integrity SACL (`S:(ML;OICI;NW;;;LW)`),
+    isolating concurrent jobs from one another and wiping the directory on
+    exit.
+- **Opt-in PowerShell `ConstrainedLanguageMode` (`constrained_language: true`):**
+  sets `__PSLockdownPolicy=4` in the sandboxed PowerShell environment (placed
+  last and reserved in `internal/scriptvars` so script variables cannot shadow
+  it). Treat it as defence in depth, not as the boundary: the language mode is
+  read at start-up from an environment variable, so a script can start another
+  PowerShell without it. The boundary is the restricted token and Low Integrity
+  level above.
+
+## Local endpoint policy (`policy.json`)
+
+An endpoint administrator can place a read-only `policy.json` beside
+`state.json` (for example `/etc/rmm-agent/policy.json` on Linux/macOS or
+`C:\ProgramData\rmm-agent\policy.json` on Windows), or point the agent at a
+specific path via `-policy-file` / `RMM_POLICY_FILE`. Additional trusted script
+signing public keys can also be passed via `-script-signing-public-key` /
+`RMM_SCRIPT_SIGNING_PUBLIC_KEY`.
+
+```json
+{
+  "execution_policy": "signed_elevated_only",
+  "allow_adhoc_scripts": false,
+  "script_signing_public_keys": [
+    "<base64-or-hex-32-byte-ed25519-public-key>"
+  ],
+  "sandbox_network": "none",
+  "sandbox_constrained_language": true
+}
+```
+
+### Policy modes
+
+| `execution_policy` | Built-in queries & checks | `sandboxed` scripts | `elevated` scripts | Interactive terminal |
+|--------------------|---------------------------|---------------------|--------------------|----------------------|
+| `full` *(default)* | Allowed | Allowed | Allowed | Allowed |
+| `sandbox_only` | Allowed | Allowed | **Refused** | **Refused** |
+| `signed_elevated_only` | Allowed | Allowed | **Valid Ed25519 signature required** | **Refused** |
+| `read_only` | Allowed | **Refused** | **Refused** | **Refused** |
+
+Additional fields:
+
+- `allow_adhoc_scripts` (default `true`): when `false`, ad-hoc scripts, ad-hoc
+  script checks, and unsigned library scripts are refused even in `sandboxed`
+  mode; only signed library scripts carrying a `script_id` and valid Ed25519
+  signature run.
+- `sandbox_network`: set to `"none"` to force empty network namespaces on every
+  sandboxed run on Linux even if the server did not request it.
+- `sandbox_constrained_language`: set to `true` to force PowerShell
+  `ConstrainedLanguageMode` on every sandboxed PowerShell run on Windows.
+
+### Fail-closed integrity checks
+
+The policy file is re-read on every evaluation so GPO/MDM updates apply without
+restarting the agent. If an explicit `-policy-file` is missing, if the file is a
+symlink/reparse point, if permissions/ownership allow modification by
+non-privileged users (non-root on Unix; non-`SYSTEM`/non-`Administrators` write
+ACE on Windows), if the JSON is malformed or contains unknown fields, or if any
+public key is invalid, the agent fails closed to `read_only` with
+`allow_adhoc_scripts: false` and refuses script execution and interactive
+terminal sessions.
+
+Active policy metadata (mode, `allow_adhoc_scripts`, public-key fingerprints,
+and any fail-closed flag — never private keys) is reported in agent inventory
+under `local_policy`.
+
+## Offline Ed25519 script signing
+
+Script signing uses an organization-owned Ed25519 keypair completely separate
+from OpenRMM's release signing key (`RMM_UPDATE_PUBLIC_KEY`) and uses a
+distinct domain-separated format (`rmm-script-ed25519-v1`, SHA-256 prefix
+`"openrmm-script-signature-v1\x00"`), so a binary update signature can never be
+replayed as a script signature.
+
+### 1. Generate a script signing keypair offline
+
+```bash
+rmm-sign -gen-script-key
+```
+
+Store `RMM_SCRIPT_SIGNING_KEY` offline (never on the OpenRMM server) and
+distribute `RMM_SCRIPT_SIGNING_PUBLIC_KEY` to endpoints via `policy.json` or
+service flags.
+
+### 2. Sign a library script
+
+1. In the console, open the library script and click **Get signing payload**
+   (or call `GET /api/scripts/{id}/signing-payload`).
+2. Download or copy the canonical JSON payload — it binds `version`, `shell`,
+   `execution_mode`, `body`, declared `params` (names, kinds, enum values or
+   regex patterns), and declared `variables` names.
+3. On the offline signing workstation:
+
+```bash
+export RMM_SCRIPT_SIGNING_KEY="<base64-private-key>"
+rmm-sign -sign-script payload.json
+# prints: rmm-script-ed25519-v1 <base64-signature>
+```
+
+You can also verify locally before uploading:
+
+```bash
+rmm-sign -verify-script -sig "rmm-script-ed25519-v1 ..." \
+  -script-public-key "$RMM_SCRIPT_SIGNING_PUBLIC_KEY" payload.json
+```
+
+### 3. Attach the signature and deploy
+
+Paste the `rmm-script-ed25519-v1 ...` line in the script editor's **Offline
+script signature** panel (or call `PUT /api/scripts/{id}/signature` with
+`{signature, content_hash}`).
+
+- Editing `shell`, `body`, `params`, `variables`, or `execution_mode` revokes
+  the stored signature atomically in the database and writes a
+  `script.signature.revoked` audit entry.
+- Running a signed library script (from a device, the script editor, bulk
+  deploy, a scheduled task, or AI pre-approved autonomy) snapshots the
+  signature and the signed parameter/variable declarations onto the job.
+- On the endpoint, the agent verifies the Ed25519 signature over the exact
+  received `shell`, `execution_mode`, `script`, `script_param_defs`, and
+  `script_var_names`, and then validates the runtime `params` and `vars`
+  against those signed declarations locally — preventing a compromised server
+  from injecting out-of-policy parameters or undeclared variables into a signed
+  script.
+
+## What this does and does not give you
+
+- **`elevated` is not contained against itself.** An elevated script runs with
+  the agent's own rights (`root` / `SYSTEM`) and can undo any restriction here.
+  The limits bound runaway scripts; the privilege boundary is the `sandboxed`
+  mode, the approval it needs to be raised, and the endpoint policy.
+- **Dropping privileges needs a root agent.** On Linux and macOS a `sandboxed`
+  run changes to the worker account only when the agent runs as `root` (the
+  installers do). An agent started by an ordinary user runs the script as that
+  user, still in its own temporary directory, resource limits and
+  `NO_NEW_PRIVS`. With no usable worker account the run fails; it never falls
+  back to `root`.
+- **Create `openrmm-worker` for stronger isolation.** The installers do not
+  create the account, so a `sandboxed` run uses `nobody` (or `daemon`) unless
+  you create `openrmm-worker` (`_openrmm-worker` on macOS) or set
+  `RMM_SANDBOX_USER`. `nobody` is shared with other services on the machine.
+- **Network isolation is Linux-only and opt-in.** `network: "none"` (from a
+  script check or `policy.json`) gives the run an empty network namespace. On
+  Windows and macOS the request is refused rather than ignored.
+- **A signature authenticates content, not the decision to run it.** A
+  signature proves the key holder approved that exact script, mode, parameters
+  and variable names. It does not stop whoever controls the server from asking a
+  device that pins the key to run that signed script again, or with a different
+  allowed parameter value. Use `sandbox_only` where the device should never run
+  an elevated script at all.
+- **The policy covers script jobs, script checks and the interactive terminal.**
+  Patch installation, built-in checks, device queries and remote desktop are
+  separate agent features and are not governed by `policy.json`.
+- **The Windows worker is verified in CI only.** The restricted token, Low
+  Integrity level and Job Object cannot be exercised on a Linux build machine;
+  check a sandboxed run on a Windows lab device (as `SYSTEM`) before relying on
+  it in production.

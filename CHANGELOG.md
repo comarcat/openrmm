@@ -6,6 +6,70 @@ tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Hybrid script privilege separation, OS-native sandboxing, local endpoint
+  policies, and offline Ed25519 script signing (`0.15.0`, issue
+  [#349](https://github.com/openrmm-project/openrmm/issues/349)).**
+  - **Execution modes (`sandboxed` vs. `elevated`) and resource containment:**
+    library scripts, scheduled tasks, script checks, and jobs carry an explicit
+    `execution_mode` (migrations `052_execution_mode.sql`). Newly created items
+    default to `sandboxed`, while pre-0.15 rows stay `elevated` on upgrade so
+    existing automation does not break. Tasks referencing a library script run
+    at the least-privileged mode of the two, and AI edit proposals may only
+    lower privileges (never raise `sandboxed` to `elevated`). Every script run
+    is bounded in processes, memory, and lifetime (Linux cgroup v2 `pids.max` +
+    `memory.max` + `memory.oom.group=1` + `memory.swap.max=0`, Windows Job
+    Objects with `ActiveProcessLimit` + `JobMemoryLimit` + `KILL_ON_JOB_CLOSE`,
+    and Unix process groups + `setrlimit`).
+  - **Version hold for older agents:** a `sandboxed` job for a device whose
+    agent is below `0.15.0` is not failed and not sent, so an outdated or
+    downgraded endpoint can never run it with full privileges. The job waits as
+    `pending`, carries `requires_agent_version`, and the console shows a message
+    to update the agent; it is sent once the device reports `0.15.0` or later.
+    Bulk batches run on the up-to-date devices and wait on the others.
+    Autonomous AI runs and script checks, which cannot wait, are refused with the
+    same message. `elevated` workloads continue to run on older agents during
+    rollout.
+  - **OS-native sandboxed workers:** `sandboxed` scripts execute in an
+    unprivileged worker on Linux (`openrmm-worker` / `nobody`,
+    `PR_SET_NO_NEW_PRIVS`, isolated `0700` per-job temp dir, sanitized env
+    stripping `RMM_*`, hardened `0700` `/etc/rmm-agent`, orphan termination on
+    exit, and opt-in `network: "none"` via `CLONE_NEWNET`), an unprivileged
+    worker on macOS/BSD (`_openrmm-worker` / `nobody`, hardened `0711`
+    `/etc/rmm-agent` with `0600` state files, orphan cleanup), and a
+    `CreateRestrictedToken` + Low Integrity (`S-1-16-4096`) + per-job SID +
+    `JOB_OBJECT_UILIMIT_ALL` worker on Windows (denying reads/writes on
+    `C:\ProgramData\rmm-agent` and supporting opt-in PowerShell
+    `ConstrainedLanguageMode` via `__PSLockdownPolicy=4`).
+  - **Endpoint-enforced local policy (`policy.json`) and offline Ed25519 script
+    signing:** agents honor an administrator-managed `policy.json` (or
+    `-policy-file` / `RMM_POLICY_FILE`, failing closed on bad permissions,
+    symlinks, unknown fields, or malformed keys) with `full`, `sandbox_only`,
+    `signed_elevated_only`, and `read_only` modes, `allow_adhoc_scripts`,
+    mandatory sandbox isolation overrides, and interactive terminal refusal on
+    non-`full` policies. `rmm-sign` gains `-gen-script-key`,
+    `-print-script-public-key`, `-sign-script`, and `-verify-script` using
+    domain-separated `rmm-script-ed25519-v1` signatures over canonical payloads
+    (binding shell, execution mode, body, parameter schemas, and declared
+    variable names, which the agent enforces locally). Added
+    `GET /api/scripts/{id}/signing-payload`, `PUT /api/scripts/{id}/signature`,
+    and `DELETE /api/scripts/{id}/signature` (migration
+    `053_script_signatures.sql`), console UI for execution modes, check sandbox
+    options, and offline script signing across all 9 locales, and documentation
+    in [`docs/26-script-privilege-separation.md`](docs/26-script-privilege-separation.md).
+
+### Upgrade notes
+
+- Runs migrations `052_execution_mode` and `053_script_signatures`. Existing
+  scripts, tasks, and script checks remain `elevated`.
+- Update agents to `0.15.0` (they self-update from `/dl/`). Until a device is
+  updated, a `sandboxed` job for it waits instead of running with full rights,
+  and the console says so; `elevated` jobs are unaffected.
+- To give `sandboxed` runs their own account on Linux and macOS, create
+  `openrmm-worker` (`_openrmm-worker` on macOS) or set `RMM_SANDBOX_USER`;
+  without one they run as `nobody`.
+
 ## [0.14.2] - 2026-12-16
 
 ### Changed

@@ -797,13 +797,15 @@ func (s *Store) AgentScope(ctx context.Context, agentID string) (siteID, clientI
 // ===================== Scripts =====================
 
 const scriptCols = `id, name, description, category, shell, body, default_args, created_at, updated_at,
-	params, ai_released_by, ai_released_at, ai_released_hash, variables, proposed_by, approved_by`
+	params, ai_released_by, ai_released_at, ai_released_hash, variables, proposed_by, approved_by, execution_mode,
+	signature, signed_hash, signed_by, signed_at`
 
 func scanScript(row pgx.Row) (*models.Script, error) {
 	var sc models.Script
 	var params, variables []byte
 	err := row.Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Category, &sc.Shell, &sc.Body, &sc.DefaultArgs, &sc.CreatedAt, &sc.UpdatedAt,
-		&params, &sc.AIReleasedBy, &sc.AIReleasedAt, &sc.AIReleasedHash, &variables, &sc.ProposedBy, &sc.ApprovedBy)
+		&params, &sc.AIReleasedBy, &sc.AIReleasedAt, &sc.AIReleasedHash, &variables, &sc.ProposedBy, &sc.ApprovedBy, &sc.ExecutionMode,
+		&sc.Signature, &sc.SignedHash, &sc.SignedBy, &sc.SignedAt)
 	sc.Pending = sc.ProposedBy != "" && sc.ApprovedBy == ""
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -827,8 +829,9 @@ func scanScript(row pgx.Row) (*models.Script, error) {
 	if sc.Variables == nil {
 		sc.Variables = []string{}
 	}
-	sc.ContentHash = models.ScriptContentHash(sc.Shell, sc.Body, sc.Params, sc.Variables)
+	sc.ContentHash = sc.ContentHashNow()
 	sc.AIReleased = sc.AIReleaseCurrent()
+	sc.Signed = sc.SignatureCurrent()
 	return &sc, nil
 }
 
@@ -844,9 +847,10 @@ func scriptParamsJSON(params []models.ScriptParam) []byte {
 func (s *Store) CreateScript(ctx context.Context, sc *models.Script) (*models.Script, error) {
 	sc.ID = newID()
 	_, err := s.pool.Exec(ctx,
-		`INSERT INTO scripts (id, name, description, category, shell, body, default_args, params, variables, proposed_by)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		sc.ID, sc.Name, sc.Description, sc.Category, sc.Shell, sc.Body, sc.DefaultArgs, scriptParamsJSON(sc.Params), jobVariablesJSON(sc.Variables), sc.ProposedBy)
+		`INSERT INTO scripts (id, name, description, category, shell, body, default_args, params, variables, proposed_by, execution_mode)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		sc.ID, sc.Name, sc.Description, sc.Category, sc.Shell, sc.Body, sc.DefaultArgs, scriptParamsJSON(sc.Params), jobVariablesJSON(sc.Variables), sc.ProposedBy,
+		models.StoredExecutionMode(sc.ExecutionMode))
 	if err != nil {
 		return nil, err
 	}
@@ -1034,27 +1038,64 @@ func (s *Store) ListScripts(ctx context.Context) ([]models.Script, error) {
 	return out, rows.Err()
 }
 
-// UpdateScript edits a script. An edit to what runs — the shell, the body or
-// the declared parameters — revokes a release for the AI in the same statement,
-// so there is no moment at which the new content is released under the old
-// one's approval. revoked reports whether a release was withdrawn.
+// UpdateScript edits a script. An edit to what runs — the shell, the body, the
+// declared parameters, variables or the execution mode — revokes any AI release
+// and any offline Ed25519 signature in the same statement, so there is no moment
+// at which the new content carries the old one's approval or signature. revoked
+// reports whether an AI release was withdrawn.
 func (s *Store) UpdateScript(ctx context.Context, sc *models.Script, variableAccess ...bool) (revoked bool, err error) {
 	allowVariables := len(variableAccess) == 0 || variableAccess[0]
 	err = s.pool.QueryRow(ctx,
-		`WITH old AS (SELECT shell, body, params, variables, ai_released_hash FROM scripts WHERE id=$1 FOR UPDATE)
-		 UPDATE scripts AS s SET name=$2, description=$3, category=$4, shell=$5, body=$6, default_args=$7, params=$8, variables=$9,
+		`WITH old AS (SELECT shell, body, params, variables, execution_mode, ai_released_hash FROM scripts WHERE id=$1 FOR UPDATE)
+		 UPDATE scripts AS s SET name=$2, description=$3, category=$4, shell=$5, body=$6, default_args=$7, params=$8, variables=$9, execution_mode=COALESCE(NULLIF($11,''), s.execution_mode),
 		   ai_released_by   = CASE WHEN changed.yes THEN NULL ELSE s.ai_released_by END,
 		   ai_released_at   = CASE WHEN changed.yes THEN NULL ELSE s.ai_released_at END,
 		   ai_released_hash = CASE WHEN changed.yes THEN '' ELSE s.ai_released_hash END,
+		   signature        = CASE WHEN changed.yes THEN '' ELSE s.signature END,
+		   signed_hash      = CASE WHEN changed.yes THEN '' ELSE s.signed_hash END,
+		   signed_by        = CASE WHEN changed.yes THEN NULL ELSE s.signed_by END,
+		   signed_at        = CASE WHEN changed.yes THEN NULL ELSE s.signed_at END,
 		   updated_at=now()
-		 FROM old, LATERAL (SELECT (old.shell <> $5 OR old.body <> $6 OR old.params <> $8::jsonb OR old.variables <> $9::jsonb) AS yes) AS changed
+		 FROM old, LATERAL (SELECT (old.shell <> $5 OR old.body <> $6 OR old.params <> $8::jsonb OR old.variables <> $9::jsonb OR old.execution_mode <> COALESCE(NULLIF($11,''), old.execution_mode)) AS yes) AS changed
 		 WHERE s.id=$1 AND ($10 OR (s.variables='[]'::jsonb AND $9::jsonb='[]'::jsonb))
 		 RETURNING (changed.yes AND old.ai_released_hash <> '')`,
-		sc.ID, sc.Name, sc.Description, sc.Category, sc.Shell, sc.Body, sc.DefaultArgs, scriptParamsJSON(sc.Params), jobVariablesJSON(sc.Variables), allowVariables).Scan(&revoked)
+		sc.ID, sc.Name, sc.Description, sc.Category, sc.Shell, sc.Body, sc.DefaultArgs, scriptParamsJSON(sc.Params), jobVariablesJSON(sc.Variables), allowVariables, sc.ExecutionMode).Scan(&revoked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrNotFound
 	}
 	return revoked, err
+}
+
+// SetScriptSignature attaches an offline Ed25519 signature to a script, bound
+// to contentHash (read at readAt). If the script was edited since, ErrConflict
+// is returned instead of attaching a signature to content the signer did not
+// sign.
+func (s *Store) SetScriptSignature(ctx context.Context, id, signedBy, signature, contentHash string, readAt time.Time) error {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE scripts SET signature=$2, signed_hash=$3, signed_by=$4, signed_at=now()
+		 WHERE id=$1 AND updated_at=$5`, id, signature, contentHash, signedBy, readAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		if _, err := s.GetScript(ctx, id); err != nil {
+			return err
+		}
+		return ErrConflict
+	}
+	return nil
+}
+
+// ClearScriptSignature removes a script's stored signature. It reports whether
+// a signature was present.
+func (s *Store) ClearScriptSignature(ctx context.Context, id string) (bool, error) {
+	tag, err := s.pool.Exec(ctx,
+		`UPDATE scripts SET signature='', signed_hash='', signed_by=NULL, signed_at=NULL
+		 WHERE id=$1 AND (signature <> '' OR signed_hash <> '')`, id)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // SetScriptAIRelease releases a script for the AI, bound to contentHash — the
@@ -1417,14 +1458,14 @@ var policyFilter = `policy_id IN (SELECT reach.policy_id FROM agents dev CROSS J
 // checkCols are a check's columns, in scan order, for queries that alias
 // checks as c. Attachments are loaded apart (withCheckAttachments).
 const checkCols = `c.id, c.type, c.name, c.config, c.warn_threshold, c.err_threshold,
-	c.interval_sec, c.failure_count, c.recovery_count, c.hysteresis, c.cooldown_sec, c.timeout_sec, c.timeout_policy, c.enabled, c.proposed_by, c.approved_by, c.created_at`
+	c.interval_sec, c.failure_count, c.recovery_count, c.hysteresis, c.cooldown_sec, c.timeout_sec, c.timeout_policy, c.enabled, c.proposed_by, c.approved_by, c.created_at, c.execution_mode`
 
 func scanCheck(row pgx.Row) (*models.Check, error) {
 	var c models.Check
 	err := row.Scan(&c.ID, &c.Type, &c.Name, &c.Config,
 		&c.WarnThreshold, &c.ErrThreshold, &c.IntervalSec, &c.FailureCount,
 		&c.RecoveryCount, &c.Hysteresis, &c.CooldownSec, &c.TimeoutSec, &c.TimeoutPolicy,
-		&c.Enabled, &c.ProposedBy, &c.ApprovedBy, &c.CreatedAt)
+		&c.Enabled, &c.ProposedBy, &c.ApprovedBy, &c.CreatedAt, &c.ExecutionMode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1488,11 +1529,11 @@ func insertCheck(ctx context.Context, q dbQuerier, c *models.Check) error {
 	}
 	_, err := q.Exec(ctx,
 		`INSERT INTO checks (id, type, name, config, warn_threshold, err_threshold,
-		                      interval_sec, failure_count, recovery_count, hysteresis, cooldown_sec, timeout_sec, timeout_policy, enabled, proposed_by, approved_by)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+		                      interval_sec, failure_count, recovery_count, hysteresis, cooldown_sec, timeout_sec, timeout_policy, enabled, proposed_by, approved_by, execution_mode)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
 		c.ID, c.Type, c.Name, []byte(c.Config), c.WarnThreshold,
 		c.ErrThreshold, c.IntervalSec, c.FailureCount, c.RecoveryCount, c.Hysteresis,
-		c.CooldownSec, c.TimeoutSec, c.TimeoutPolicy, c.Enabled, c.ProposedBy, c.ApprovedBy)
+		c.CooldownSec, c.TimeoutSec, c.TimeoutPolicy, c.Enabled, c.ProposedBy, c.ApprovedBy, models.StoredExecutionMode(c.ExecutionMode))
 	if err != nil {
 		return err
 	}
@@ -1604,11 +1645,11 @@ func (s *Store) UpdateCheck(ctx context.Context, c *models.Check) error {
 	_, err = tx.Exec(ctx,
 		`UPDATE checks SET type=$2, name=$3, config=$4, warn_threshold=$5, err_threshold=$6,
 		                   interval_sec=$7, enabled=$8, failure_count=$9, recovery_count=$10,
-		                   hysteresis=$11, cooldown_sec=$12, timeout_sec=$13, timeout_policy=$14, approved_by=$15
+		                   hysteresis=$11, cooldown_sec=$12, timeout_sec=$13, timeout_policy=$14, approved_by=$15, execution_mode=COALESCE(NULLIF($16,''), execution_mode)
 		 WHERE id=$1`,
 		c.ID, c.Type, c.Name, []byte(c.Config), c.WarnThreshold, c.ErrThreshold,
 		c.IntervalSec, c.Enabled, c.FailureCount, c.RecoveryCount, c.Hysteresis,
-		c.CooldownSec, c.TimeoutSec, c.TimeoutPolicy, c.ApprovedBy)
+		c.CooldownSec, c.TimeoutSec, c.TimeoutPolicy, c.ApprovedBy, c.ExecutionMode)
 	if err != nil {
 		return err
 	}
@@ -1719,7 +1760,7 @@ func (s *Store) ListCheckResultsForUser(ctx context.Context, checkID, agentID, u
 // taskCols are a task's columns, in scan order, for queries that alias tasks
 // as t. Attachments are loaded apart (withTaskAttachments).
 const taskCols = `t.id, t.name, t.script_id, t.shell, t.script, t.schedule_kind, t.interval_sec, t.run_at_minute, t.days_of_week, t.run_at_minutes, t.timezone, t.timeout_sec, t.enabled, t.proposed_by, t.approved_by, t.created_at,
-	t.trigger_on_warning, t.trigger_cooldown_sec, t.trigger_max_runs,
+	t.trigger_on_warning, t.trigger_cooldown_sec, t.trigger_max_runs, t.execution_mode,
 	ARRAY(SELECT tr.check_id::text FROM task_check_triggers tr WHERE tr.task_id=t.id ORDER BY tr.check_id)`
 
 // int32s / ints bridge the INTEGER[] column (pgx wants []int32) and the model's
@@ -1745,7 +1786,7 @@ func scanTask(row pgx.Row) (*models.Task, error) {
 	var mins []int32
 	err := row.Scan(&t.ID, &t.Name, &t.ScriptID, &t.Shell, &t.Script,
 		&t.ScheduleKind, &t.IntervalSec, &t.RunAtMinute, &t.DaysOfWeek, &mins, &t.Timezone, &t.TimeoutSec, &t.Enabled, &t.ProposedBy, &t.ApprovedBy, &t.CreatedAt,
-		&t.TriggerOnWarning, &t.TriggerCooldownSec, &t.TriggerMaxRuns, &t.TriggerCheckIDs)
+		&t.TriggerOnWarning, &t.TriggerCooldownSec, &t.TriggerMaxRuns, &t.ExecutionMode, &t.TriggerCheckIDs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -1792,10 +1833,10 @@ func insertTask(ctx context.Context, q dbQuerier, t *models.Task) error {
 	cooldown, maxRuns := triggerLimits(t)
 	_, err := q.Exec(ctx,
 		`INSERT INTO tasks (id, name, script_id, shell, script, schedule_kind, interval_sec, run_at_minute, days_of_week, run_at_minutes, enabled, proposed_by, approved_by, timezone, timeout_sec,
-		                    trigger_on_warning, trigger_cooldown_sec, trigger_max_runs)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,COALESCE(NULLIF($14,''),'UTC'),$15,$16,$17,$18)`,
+		                    trigger_on_warning, trigger_cooldown_sec, trigger_max_runs, execution_mode)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,COALESCE(NULLIF($14,''),'UTC'),$15,$16,$17,$18,$19)`,
 		t.ID, t.Name, t.ScriptID, t.Shell, t.Script, t.ScheduleKind, t.IntervalSec, t.RunAtMinute, t.DaysOfWeek, int32s(t.RunAtMinutes), t.Enabled, t.ProposedBy, t.ApprovedBy, t.Timezone, timeoutSec,
-		t.TriggerOnWarning, cooldown, maxRuns)
+		t.TriggerOnWarning, cooldown, maxRuns, models.StoredExecutionMode(t.ExecutionMode))
 	if err != nil {
 		return err
 	}
@@ -1993,9 +2034,10 @@ func (s *Store) updateTask(ctx context.Context, t *models.Task, clearTargets boo
 		`UPDATE tasks SET name=$2, script_id=$3, shell=$4, script=$5, schedule_kind=$6, interval_sec=$7, run_at_minute=$8, days_of_week=$9, run_at_minutes=$10, enabled=$11, approved_by=$12,
 		        timezone=COALESCE(NULLIF($13,''), timezone),
 		        timeout_sec=COALESCE(NULLIF($14, 0), timeout_sec),
-		        trigger_on_warning=$15, trigger_cooldown_sec=$16, trigger_max_runs=$17 WHERE id=$1`,
+		        trigger_on_warning=$15, trigger_cooldown_sec=$16, trigger_max_runs=$17,
+		        execution_mode=COALESCE(NULLIF($18,''), execution_mode) WHERE id=$1`,
 		t.ID, t.Name, t.ScriptID, t.Shell, t.Script, t.ScheduleKind, t.IntervalSec, t.RunAtMinute, t.DaysOfWeek, int32s(t.RunAtMinutes), t.Enabled, t.ApprovedBy, t.Timezone, t.TimeoutSec,
-		t.TriggerOnWarning, cooldown, maxRuns); err != nil {
+		t.TriggerOnWarning, cooldown, maxRuns, t.ExecutionMode); err != nil {
 		return err
 	}
 	if err := replaceTaskTriggers(ctx, tx, t.ID, t.TriggerCheckIDs); err != nil {

@@ -111,7 +111,7 @@ func (s *Scheduler) runCheckFailureTask(ctx context.Context, t *models.Task, che
 	}
 	if failure == "" {
 		tid := t.ID
-		job, err := s.jobs.RunForCheckRun(ctx, agentID, shell, script, "task: "+t.Name, &tid, t.TimeoutSec, library, run.ID)
+		job, err := s.jobs.RunForCheckRun(ctx, agentID, shell, script, "task: "+t.Name, &tid, t.TimeoutSec, t.ExecutionMode, library, run.ID)
 		if err != nil {
 			failure = err.Error()
 		} else {

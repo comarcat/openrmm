@@ -107,7 +107,7 @@ function taskEditorHarness(task, { scripts = [] } = {}) {
       async createTask(b) { calls.push(['createTask', JSON.parse(JSON.stringify(b))]); },
       async updateTask(id, b) { calls.push(['updateTask', id, JSON.parse(JSON.stringify(b))]); },
     },
-    ...Object.fromEntries(['Modal', 'Field', 'Input', 'Button', 'Icon', 'Combobox', 'Toggle', 'TimezoneSelect', 'AttachmentsField', 'PolicyAttachmentActions', 'ConfirmDialog', 'CodeBlock', 'ProposalBadge'].map((n) => [n, n])),
+    ...Object.fromEntries(['Modal', 'Field', 'Input', 'Button', 'Icon', 'Combobox', 'Toggle', 'TimezoneSelect', 'AttachmentsField', 'PolicyAttachmentActions', 'ConfirmDialog', 'CodeBlock', 'ProposalBadge', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);
@@ -206,6 +206,8 @@ test('TaskReview renders the exact timeout for review modals and policy activati
     taskSchedule: () => 'Daily at 03:00 UTC',
     ReviewRow: 'ReviewRow',
     CodeBlock: 'CodeBlock',
+    ExecutionModeBadge: 'ExecutionModeBadge',
+    ExecutionModeNotice: 'ExecutionModeNotice',
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);
@@ -231,7 +233,7 @@ function runScriptFormHarness() {
       async createJob(b) { calls.push(['createJob', JSON.parse(JSON.stringify(b))]); },
       async runLibraryScript(...a) { calls.push(['runLibraryScript', JSON.parse(JSON.stringify(a))]); },
     },
-    ...Object.fromEntries(['Field', 'Select', 'Input', 'Button', 'CodeEditor', 'Icon', 'EmptyState', 'Combobox'].map((n) => [n, n])),
+    ...Object.fromEntries(['Field', 'Select', 'Input', 'Button', 'CodeEditor', 'Icon', 'EmptyState', 'Combobox', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);
@@ -296,7 +298,7 @@ function bulkDeployHarness() {
     useQuery: (key) => ({ data: key[0] === 'scripts-pick' ? { scripts } : { groups: [] } }),
     t: tUnits, tn: (k, n) => `${k}:${n}`, cx: (...v) => v.filter(Boolean).join(' '),
     api: { async createBulkJob(body) { calls.push(JSON.parse(JSON.stringify(body))); return { count: 1, companies: 1 }; } },
-    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button', 'Icon', 'OsIcon', 'CodeEditor', 'CodeBlock', 'Combobox'].map((n) => [n, n])),
+    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button', 'Icon', 'OsIcon', 'CodeEditor', 'CodeBlock', 'Combobox', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);
@@ -347,7 +349,7 @@ function runOnDeviceHarness(script) {
       async runLibraryScript(...a) { calls.push(['runLibraryScript', JSON.parse(JSON.stringify(a))]); },
       async runScript(...a) { calls.push(['runScript', JSON.parse(JSON.stringify(a))]); },
     },
-    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button'].map((n) => [n, n])),
+    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);
@@ -400,7 +402,7 @@ test('JobCard and BatchCard display the exact timeout when awaiting approval or 
     jobApprover: (j) => j.approved_by,
     DESTRUCTIVE: /$^/,
     api: {},
-    ...Object.fromEntries(['Card', 'Icon', 'OsIcon', 'StatusPill', 'CodeBlock', 'JobParams', 'JobVariables', 'OutputBlock', 'Button', 'Spinner', 'ConfirmDialog'].map((n) => [n, n])),
+    ...Object.fromEntries(['Card', 'Icon', 'OsIcon', 'StatusPill', 'CodeBlock', 'JobParams', 'JobVariables', 'OutputBlock', 'Button', 'Spinner', 'ConfirmDialog', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice', 'AgentUpdateNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);

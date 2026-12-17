@@ -22,7 +22,7 @@ function harness(code, component, props, permissions = null) {
     useQuery: (key) => ({ data: key[0] === 'script-variables' ? { variables } : {}, loading: false }),
     t: (key, vars) => (vars ? key + ' ' + JSON.stringify(vars) : key), cx: (...v) => v.filter(Boolean).join(' '), timeAgo: (v) => v,
     api: new Proxy({}, { get: (_, name) => async (...args) => { calls.push([name, ...args]); } }),
-    ...Object.fromEntries(['Card', 'Modal', 'Drawer', 'Field', 'Input', 'Button', 'Select', 'Combobox', 'ConfirmDialog', 'Icon', 'CodeEditor', 'CodeBlock', 'ScriptParamsEditor', 'AIReleasePanel', 'RunOnDevice', 'ScriptVariableDefinition', 'ScriptVariableValueEditor', 'ReviewModal', 'ReviewRow', 'ReviewSection'].map((n) => [n, n])),
+    ...Object.fromEntries(['ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice', 'Card', 'Modal', 'Drawer', 'Field', 'Input', 'Button', 'Select', 'Combobox', 'ConfirmDialog', 'Icon', 'CodeEditor', 'CodeBlock', 'ScriptParamsEditor', 'ScriptSignaturePanel', 'AIReleasePanel', 'RunOnDevice', 'ScriptVariableDefinition', 'ScriptVariableValueEditor', 'ReviewModal', 'ReviewRow', 'ReviewSection'].map((n) => [n, n])),
   };
   vm.createContext(sandbox); vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox);
   const render = () => { cursor = 0; tree = sandbox[component](props); return tree; };

@@ -17,7 +17,7 @@ import (
 func TestAdHocJobWithVariablesWaitsAndResolvesAtDispatch(t *testing.T) {
 	ctx := context.Background()
 	svc, fs, sender := variableService()
-	j, err := svc.ProposeWithVariables(ctx, "a1", "sh", `printf '%s' "$CUSTOM_KEY"`, "edited copy", "admin", []string{"CUSTOM_KEY"}, true)
+	j, err := svc.ProposeWithVariables(ctx, "a1", "sh", `printf '%s' "$CUSTOM_KEY"`, "edited copy", "admin", []string{"CUSTOM_KEY"}, true, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestAdHocJobWithVariablesRefusesWhatALibraryRunRefuses(t *testing.T) {
 	} {
 		svc, fs, sender := variableService()
 		shell, script := setup(fs)
-		if _, err := svc.ProposeWithVariables(ctx, "a1", shell, script, "x", "admin", []string{"CUSTOM_KEY"}, false); err == nil {
+		if _, err := svc.ProposeWithVariables(ctx, "a1", shell, script, "x", "admin", []string{"CUSTOM_KEY"}, false, ""); err == nil {
 			t.Fatalf("%s: accepted", name)
 		}
 		if len(fs.jobs) != 0 || len(sender.frames) != 0 {
@@ -75,7 +75,7 @@ func TestAdHocJobWithVariablesRefusesWhatALibraryRunRefuses(t *testing.T) {
 	}
 	// No names at all is an ordinary approval-gated job.
 	svc, _, sender := variableService()
-	j, err := svc.ProposeWithVariables(ctx, "a1", "sh", "echo hi", "plain", "admin", nil, true)
+	j, err := svc.ProposeWithVariables(ctx, "a1", "sh", "echo hi", "plain", "admin", nil, true, "")
 	if err != nil || j.Status != models.JobAwaitingApproval || len(j.Variables) != 0 || len(sender.frames) != 0 {
 		t.Fatalf("plain: %+v %v", j, err)
 	}
@@ -89,7 +89,7 @@ func TestJobsWithVariablesSkipApprovalOnlyWhenAsked(t *testing.T) {
 	ctx := context.Background()
 	for name, run := range map[string]func(*Service) (*models.Job, error){
 		"ad hoc": func(svc *Service) (*models.Job, error) {
-			return svc.ProposeWithVariables(ctx, "a1", "sh", `printf '%s' "$CUSTOM_KEY"`, "now", "admin", []string{"CUSTOM_KEY"}, false)
+			return svc.ProposeWithVariables(ctx, "a1", "sh", `printf '%s' "$CUSTOM_KEY"`, "now", "admin", []string{"CUSTOM_KEY"}, false, "")
 		},
 		"library": func(svc *Service) (*models.Job, error) {
 			return svc.RunScriptWithParams(ctx, "a1", &models.Script{ID: "s1", Shell: "sh", Body: `printf '%s' "$CUSTOM_KEY"`, Variables: []string{"CUSTOM_KEY"}}, nil, "library: s1", "admin", false)

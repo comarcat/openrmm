@@ -28,6 +28,9 @@ func proposeLibraryScript(ctx context.Context, tc ToolContext, args json.RawMess
 		Shell       string   `json:"shell"`
 		Body        string   `json:"body"`
 		Variables   []string `json:"variables"`
+		// ExecutionMode is the privilege tier the script will run in. Omitted,
+		// sandboxed; a person sees an elevated proposal flagged.
+		ExecutionMode models.OptionalExecutionMode `json:"execution_mode"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, err
@@ -73,6 +76,7 @@ func proposeLibraryScript(ctx context.Context, tc ToolContext, args json.RawMess
 	out, err := tc.Store.CreateScript(ctx, &models.Script{
 		Name: name, Description: strings.TrimSpace(in.Description), Category: category,
 		Shell: in.Shell, Body: in.Body, Variables: names, ProposedBy: tc.proposalActor(),
+		ExecutionMode: in.ExecutionMode.Resolve(models.DefaultExecutionMode),
 	})
 	if err != nil {
 		return nil, err
@@ -80,14 +84,24 @@ func proposeLibraryScript(ctx context.Context, tc ToolContext, args json.RawMess
 	tc.Store.RegisterScriptCategory(ctx, out.Category)
 	tc.auditProposal(ctx, tc.Store, "script.propose", out.ID, map[string]any{
 		"name": out.Name, "shell": out.Shell, "category": out.Category, "variables": len(out.Variables),
+		"execution_mode": out.ExecutionMode,
 	})
 	return map[string]any{
-		"id":       out.ID,
-		"kind":     "library_script",
-		"name":     out.Name,
-		"category": out.Category,
-		"status":   "awaiting_review",
-		"message": "PROPOSAL CREATED IN THE LIBRARY. It runs nothing: it cannot run, be scheduled or be released " +
-			"for AI autonomy until a person reads and approves it in Scripts. Tell the user it is waiting for their review.",
+		"id":             out.ID,
+		"kind":           "library_script",
+		"name":           out.Name,
+		"category":       out.Category,
+		"execution_mode": out.ExecutionMode,
+		"status":         "awaiting_review",
+		"message":        libraryProposalMessage(out.ExecutionMode),
 	}, nil
+}
+
+func libraryProposalMessage(mode string) string {
+	message := "PROPOSAL CREATED IN THE LIBRARY. It runs nothing: it cannot run, be scheduled or be released " +
+		"for AI autonomy until a person reads and approves it in Scripts. Tell the user it is waiting for their review."
+	if mode == models.ExecElevated {
+		message += " It is ELEVATED: once approved it runs with full administrator/root rights, and the reviewer sees it flagged. Tell the user why it needs them."
+	}
+	return message
 }

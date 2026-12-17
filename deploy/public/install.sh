@@ -369,6 +369,15 @@ assert_safe_ancestors "$STATE_DIR_REAL"
 # including a directory somebody pre-created to sit in the agent's path.
 chown 0 "$DEST_DIR_REAL" 2>/dev/null || true
 chmod 755 "$DEST_DIR_REAL" 2>/dev/null || true
+chown 0 "$STATE_DIR_REAL" 2>/dev/null || true
+# Deny sandboxed workers and local users read/list access to the agent's
+# credentials and outboxes. macOS keeps execute-only (711) so the console
+# user's remote-desktop LaunchAgent can traverse to its own 0600 session file.
+if [ "$OS" = "darwin" ]; then
+  chmod 711 "$STATE_DIR_REAL" 2>/dev/null || true
+else
+  chmod 700 "$STATE_DIR_REAL" 2>/dev/null || true
+fi
 assert_root_owned "$DEST_DIR_REAL"
 assert_root_owned "$STATE_DIR_REAL"
 [ ! -e "$BACKUP" ] || { echo "error: unresolved installer backup exists at $BACKUP"; exit 1; }

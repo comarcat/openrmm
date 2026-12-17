@@ -78,6 +78,13 @@ As of v0.14.2, verified end-to-end against PostgreSQL:
 - **Script variables and secrets**: one library script reads per-client, site,
   department or device values at run time; secrets are encrypted, write-only
   in the API and masked in results — see [25-script-variables](25-script-variables.md).
+- **Script privilege separation, sandboxing, and offline signing**: scripts,
+  tasks, script checks, and jobs choose `sandboxed` (default for new items) or
+  `elevated`, with OS resource containment (Linux cgroup v2, Windows Job
+  Objects, Unix rlimits), OS-native unprivileged/Low-Integrity sandboxed
+  workers, endpoint-enforced local policy (`policy.json`), and offline Ed25519
+  script signing (`rmm-sign`) — see
+  [26-script-privilege-separation](26-script-privilege-separation.md).
 - **Alert email** with per-user subscriptions, a durable outbox and retries,
   through the instance's own SMTP relay or an operator's shared service — see
   [20-email-notifications](20-email-notifications.md).
@@ -111,8 +118,7 @@ As of v0.14.2, verified end-to-end against PostgreSQL:
   **macOS** engine does not reach the login window, and **Linux
   requires an Xorg session** (Wayland blocks screen capture — see
   [08-remote-access](08-remote-access.md)).
-- **Rich osquery inventory, script sandboxing/signing** — see
-  [09-roadmap](09-roadmap.md).
+- **Rich osquery inventory** — see [09-roadmap](09-roadmap.md).
 - **A distributed/HA control plane** — the supported topology is one server
   replica. The agent hub, native relay, and scheduler are process-local and have
   no shared coordination layer.

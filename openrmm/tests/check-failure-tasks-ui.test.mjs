@@ -83,7 +83,7 @@ function editorHarness(task, { defaultPolicyId, can = () => true } = {}) {
       async updateTask(id, b) { calls.push(['updateTask', id, plain(b)]); },
       async listChecks() { calls.push(['listChecks']); return { checks: CHECKS }; },
     },
-    ...stubs(['Modal', 'Field', 'Input', 'Button', 'Icon', 'Combobox', 'Toggle', 'TimezoneSelect', 'AttachmentsField', 'PolicyAttachmentActions', 'ConfirmDialog', 'CodeBlock', 'ProposalBadge']),
+    ...stubs(['Modal', 'Field', 'Input', 'Button', 'Icon', 'Combobox', 'Toggle', 'TimezoneSelect', 'AttachmentsField', 'PolicyAttachmentActions', 'ConfirmDialog', 'CodeBlock', 'ProposalBadge', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice']),
   });
   const render = () => { h.reset(); queries.length = 0; tree = sandbox.TaskEditor({ task, onClose() {}, devMap: {}, policies: [], scripts: [], defaultPolicyId }); return tree; };
   render();
@@ -262,7 +262,7 @@ function tasksScreen(tasks, { can = () => true } = {}) {
     useListPaging: () => ({ page: 0, pageSize: 100, setPage() {}, onPageSize() {} }),
     pageList: (items) => ({ items, total: items.length, first: items.length ? 1 : 0, last: items.length, current: 0, pageCount: 1, pageSize: 100 }),
     api: {},
-    ...stubs(['Page', 'PageHeader', 'Button', 'EditProposalsPanel', 'Card', 'Icon', 'Input', 'ListPager', 'ProposalBadge', 'AppliesTo', 'Toggle', 'EmptyState', 'TaskEditor', 'ReviewModal', 'TaskReview', 'ConfirmDialog']),
+    ...stubs(['Page', 'PageHeader', 'Button', 'EditProposalsPanel', 'Card', 'Icon', 'Input', 'ListPager', 'ProposalBadge', 'AppliesTo', 'Toggle', 'EmptyState', 'TaskEditor', 'ReviewModal', 'TaskReview', 'ConfirmDialog', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice']),
   });
   h.reset();
   return sandbox.TasksScreen();
@@ -289,7 +289,7 @@ test('The task list says where and when a task that runs on check failure runs, 
 test('An AI proposal of a task that runs on check failure is reviewed with its checks and limits', () => {
   const src = slice(rmm, 'function ReviewRow(', '\n}\n') + '\n}\n' + taskSchedule
     + slice(rmm, '// TaskReview shows what approving a task switches on', '\n// CheckReview');
-  const sandbox = run(src, { fmtDuration: (s) => `${s}s`, tn: (k, n) => `${k}:${n}`, scheduleZone: (z) => z || 'UTC', fmtInterval: (s) => `${s}s`, ...stubs(['CodeBlock']) });
+  const sandbox = run(src, { fmtDuration: (s) => `${s}s`, tn: (k, n) => `${k}:${n}`, scheduleZone: (z) => z || 'UTC', fmtInterval: (s) => `${s}s`, ...stubs(['CodeBlock', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice']) });
   const rows = (tree) => Object.fromEntries(walk((n) => n.type === 'div' && n.props.className === 'flex gap-3 text-[12.5px] py-1', tree)
     .map((r) => [text(r.children[0]), text(r.children[1])]));
   const proposal = { id: 't1', name: 'Restart Spooler', shell: 'bash', script: 'systemctl restart cups', schedule_kind: 'on_check_failure',
@@ -324,7 +324,7 @@ function alertDetail(events, { can = () => true, navigate } = {}) {
     useQuery: () => ({ data: { alert: { id: 'al1', status: 'new', message: 'Spooler running failing', agent_hostname: 'host-1' }, events } }),
     tEnum: (prefix, v) => `${prefix}.${v}`,
     fmtTime: () => 'now',
-    ...stubs(['Drawer', 'Card', 'Button', 'Icon', 'StatusPill', 'Skeleton']),
+    ...stubs(['Drawer', 'Card', 'Button', 'Icon', 'StatusPill', 'Skeleton', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice']),
   });
   const tree = sandbox.AlertDetail({ alertID: 'al1', onClose: () => closed.push(true), canManage: true, onAction() {}, navigate });
   const links = walk((n) => n.type === 'button' && text(n).includes('djobs.openInJobs'), tree);

@@ -58,8 +58,11 @@ func (s *Store) WithAutonomousDispatch(ctx context.Context, j *models.Job, relea
 }
 
 func validateAutonomousRelease(sc *models.Script, j *models.Job, releaseHash string) error {
-	if !sc.AIReleaseCurrent() || sc.AIReleasedHash != releaseHash || sc.Shell != j.Shell || sc.Body != j.Script || !slices.Equal(sc.Variables, j.Variables) {
+	if !sc.AIReleaseCurrent() || sc.AIReleasedHash != releaseHash || sc.Shell != j.Shell || sc.Body != j.Script || sc.ExecutionMode != j.ExecutionMode || !slices.Equal(sc.Variables, j.Variables) {
 		return fmt.Errorf("the script release changed before dispatch")
+	}
+	if j.ScriptSignature != "" && (!sc.SignatureCurrent() || sc.Signature != j.ScriptSignature) {
+		return fmt.Errorf("the script signature changed before dispatch")
 	}
 	if err := autonomy.CheckRelease(sc); err != nil {
 		return err

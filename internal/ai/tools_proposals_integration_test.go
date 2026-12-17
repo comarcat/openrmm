@@ -97,7 +97,7 @@ func TestAIProposalsOfVariablesAndLibraryScriptsWaitForReviewIntegration(t *test
 		t.Fatalf("stored proposal: %+v", sc)
 	}
 	// 5. Pending: no scheduled or approval-gated run.
-	if _, err := f.js.RunAutomated(ctx, f.mineAgent, sc.Shell, sc.Body, "task", nil, sc); !errors.Is(err, jobs.ErrScriptPending) {
+	if _, err := f.js.RunAutomated(ctx, f.mineAgent, sc.Shell, sc.Body, "task", nil, "", sc); !errors.Is(err, jobs.ErrScriptPending) {
 		t.Fatalf("scheduled run of a pending script: %v", err)
 	}
 	if _, err := f.js.ProposeScriptWithParams(ctx, f.mineAgent, sc, nil, "run", "admin"); !errors.Is(err, jobs.ErrScriptPending) {

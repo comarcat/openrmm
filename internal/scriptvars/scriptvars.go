@@ -142,7 +142,7 @@ var reserved = map[string]struct{}{
 	// Names that turn a value into code or move what runs: shell, PowerShell,
 	// locale and library loading, and certificate trust for downloads.
 	"PS2": {}, "PS3": {}, "PS4": {}, "SHELLOPTS": {}, "BASHOPTS": {}, "CDPATH": {},
-	"GLOBIGNORE": {}, "TMPDIR": {}, "PSMODULEPATH": {}, "PSEXECUTIONPOLICYPREFERENCE": {},
+	"GLOBIGNORE": {}, "TMPDIR": {}, "PSMODULEPATH": {}, "PSEXECUTIONPOLICYPREFERENCE": {}, "__PSLOCKDOWNPOLICY": {},
 	"CLASSPATH": {}, "JAVA_TOOL_OPTIONS": {}, "_JAVA_OPTIONS": {}, "JDK_JAVA_OPTIONS": {},
 	"PERLLIB": {}, "LOCPATH": {}, "NLSPATH": {}, "HOSTALIASES": {}, "GCONV_PATH": {},
 	"REQUESTS_CA_BUNDLE": {}, "CURL_CA_BUNDLE": {}, "WGETRC": {}, "CURL_HOME": {},

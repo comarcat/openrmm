@@ -141,9 +141,9 @@ type EditChanges struct {
 // EditableFields are the fields each kind's edit may set. Anything else (an
 // id, provenance, approval, an AI release) is the server's, never a proposal's.
 var EditableFields = map[string][]string{
-	EditScript: {"name", "description", "category", "shell", "body", "params", "variables"},
-	EditCheck:  {"name", "config", "warn_threshold", "err_threshold", "interval_sec", "failure_count", "recovery_count", "hysteresis", "cooldown_sec", "timeout_sec", "timeout_policy", "enabled"},
-	EditTask: {"name", "script_id", "shell", "script", "schedule_kind", "interval_sec", "run_at_minute", "days_of_week", "run_at_minutes", "timezone", "timeout_sec", "enabled",
+	EditScript: {"name", "description", "category", "shell", "body", "params", "variables", "execution_mode"},
+	EditCheck:  {"name", "config", "warn_threshold", "err_threshold", "interval_sec", "failure_count", "recovery_count", "hysteresis", "cooldown_sec", "timeout_sec", "timeout_policy", "execution_mode", "enabled"},
+	EditTask: {"name", "script_id", "shell", "script", "schedule_kind", "interval_sec", "run_at_minute", "days_of_week", "run_at_minutes", "timezone", "timeout_sec", "execution_mode", "enabled",
 		"trigger_check_ids", "trigger_on_warning", "trigger_cooldown_sec", "trigger_max_runs"},
 	EditPolicy: {"name", "description", "enabled"},
 	EditPatchPolicy: {"name", "enabled", "auto_approve", "auto_approve_age_days", "exclusions", "window_days",
@@ -179,6 +179,16 @@ func ValidateEditChanges(kind string, c *EditChanges) error {
 	for k := range c.Fields {
 		if !slices.Contains(allowed, k) {
 			return fmt.Errorf("%s: %q cannot be changed by a proposal", kind, k)
+		}
+	}
+	// An edit may lower what a script runs with, never raise it: like switching
+	// a policy on, giving something full rights is a decision a person makes
+	// by hand, with the mode in front of them, not one an edit proposal can
+	// carry in among other changes.
+	if raw, ok := c.Fields["execution_mode"]; ok {
+		var mode string
+		if err := json.Unmarshal(raw, &mode); err != nil || mode != ExecSandboxed {
+			return fmt.Errorf("a proposal may set execution_mode to %q, to lower privilege; raising it to %q is done by hand", ExecSandboxed, ExecElevated)
 		}
 	}
 	if kind == EditPolicy {

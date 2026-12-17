@@ -221,6 +221,7 @@ function JobCard({ job, device, defaultOpen, focused }) {
             <span className="text-[14px] font-semibold text-ink">{job.description}</span>
             {ai && <span className="inline-flex items-center gap-1 rounded-md bg-brandsoft border border-brand/25 text-brandhi px-1.5 py-0.5 text-[10px] font-semibold">{job.autonomy ? t('jobs.ranAutomatically') : t('jobs.aiProposed')}</span>}
             {destructive && isAwaiting && <span className="inline-flex items-center gap-1 rounded-md bg-badsoft border border-bad/25 text-bad px-1.5 py-0.5 text-[10px] font-semibold"><Icon name="alert" size={10} />{t('jobs.destructive')}</span>}
+            {job.type === 'run_script' && (job.execution_mode === 'elevated' || isAwaiting) && <ExecutionModeBadge mode={job.execution_mode} size="sm" />}
           </div>
           <div className="text-[12px] text-faint mt-1 flex items-center gap-1.5 flex-wrap">
             <OsIcon os={device?.os} size={12} /><span className="text-muted">{device?.hostname || job.agent_id}</span>
@@ -230,6 +231,7 @@ function JobCard({ job, device, defaultOpen, focused }) {
             <span>·</span><span>{timeAgo(job.created_at)}</span>
             {job.approved_by && <><span>·</span><span className={job.autonomy ? 'text-brandhi' : undefined} title={job.approved_by}>{job.autonomy ? t('jobs.autonomyBasis', { basis: jobApprover(job) }) : t('jobs.approvedBy', { who: jobApprover(job) })}</span></>}
           </div>
+          <AgentUpdateNotice version={job.requires_agent_version} className="mt-2" />
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <StatusPill status={job.status} pulse />
@@ -244,6 +246,7 @@ function JobCard({ job, device, defaultOpen, focused }) {
           {(job.variables || []).length > 0 && <JobVariables names={job.variables} oneOff={!job.script_id} />}
           {done && (job.stdout || job.stderr) && <OutputBlock stdout={job.stdout} stderr={job.stderr} exitCode={job.exit_code} />}
 
+          {isAwaiting && job.type === 'run_script' && <ExecutionModeNotice mode={job.execution_mode} />}
           {isAwaiting && (
             <div className="flex items-center justify-between gap-3 pt-1">
               <div className="text-[12px] text-faint flex items-center gap-1.5"><Icon name="eye" size={13} />{t('jobs.previewOnly')}</div>
@@ -325,6 +328,7 @@ function BatchCard({ jobs, devMap, defaultOpen }) {
             <span className="inline-flex items-center gap-1 rounded-md bg-raised border border-line text-muted px-1.5 py-0.5 text-[10px] font-semibold">{t('jobs.bulkN', { devices: tn('bulk.devices', jobs.length) })}</span>
             {ai && <span className="inline-flex items-center gap-1 rounded-md bg-brandsoft border border-brand/25 text-brandhi px-1.5 py-0.5 text-[10px] font-semibold">{t('jobs.aiProposed')}</span>}
             {destructive && isAwaiting && <span className="inline-flex items-center gap-1 rounded-md bg-badsoft border border-bad/25 text-bad px-1.5 py-0.5 text-[10px] font-semibold"><Icon name="alert" size={10} />{t('jobs.destructive')}</span>}
+            {(head.execution_mode === 'elevated' || isAwaiting) && <ExecutionModeBadge mode={head.execution_mode} size="sm" />}
           </div>
           <div className="text-[12px] text-faint mt-1 flex items-center gap-1.5 flex-wrap">
             <span className="mono">{head.shell}</span><span>·</span>
@@ -333,6 +337,7 @@ function BatchCard({ jobs, devMap, defaultOpen }) {
             <span>{timeAgo(head.created_at)}</span>
             {Object.entries(counts).map(([s, n]) => <span key={s} className="inline-flex items-center gap-1"><span>·</span><StatusPill status={s} size="sm" /> {n}</span>)}
           </div>
+          <AgentUpdateNotice version={jobs.find((j) => j.requires_agent_version)?.requires_agent_version} count={jobs.filter((j) => j.requires_agent_version).length} className="mt-2" />
         </div>
         <button onClick={() => setOpen((o) => !o)} className="text-faint hover:text-ink p-1 transition shrink-0"><Icon name={open ? 'chevdown' : 'chevright'} size={16} /></button>
       </div>
@@ -340,6 +345,7 @@ function BatchCard({ jobs, devMap, defaultOpen }) {
       {open && (
         <div className="px-4 pb-4 space-y-3 animate-fade-in">
           <CodeBlock code={head.script} shell={head.shell} dryRun={isAwaiting} maxHeight={240} />
+          {isAwaiting && <ExecutionModeNotice mode={head.execution_mode} />}
           <div className="rounded-xl border border-line divide-y divide-line">
             {jobs.map((j) => (
               <div key={j.id} className="flex items-center gap-2 px-3 py-2 text-[12.5px]">

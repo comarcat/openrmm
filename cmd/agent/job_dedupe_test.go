@@ -34,7 +34,7 @@ func stubJobScript(t *testing.T, run func()) *atomic.Int64 {
 	t.Helper()
 	var runs atomic.Int64
 	previous := runJobScript
-	runJobScript = func(context.Context, string, string) (int, string, string) {
+	runJobScript = func(context.Context, scriptSpec) (int, string, string) {
 		runs.Add(1)
 		if run != nil {
 			run()

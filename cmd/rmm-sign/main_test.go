@@ -6,12 +6,15 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/p1ngu/rmm/internal/protocol"
 )
 
 // The P-256 manifest signature round-trips, refuses a changed manifest and a
@@ -114,12 +117,15 @@ func verifyP256(data []byte, sigB64, pubB64 string) bool {
 func TestRunNeverPrintsPrivateKeys(t *testing.T) {
 	const edCanary = "CANARY-ED25519-PRIVATE-KEY-0123456789"
 	const p256Canary = "CANARY-P256-PRIVATE-KEY-0123456789"
+	const scriptCanary = "CANARY-SCRIPT-PRIVATE-KEY-0123456789"
 	getenv := func(name string) string {
 		switch name {
 		case "RMM_SIGNING_KEY":
 			return edCanary
 		case "RMM_SIGNING_KEY_P256":
 			return p256Canary
+		case "RMM_SCRIPT_SIGNING_KEY":
+			return scriptCanary
 		}
 		return ""
 	}
@@ -132,10 +138,13 @@ func TestRunNeverPrintsPrivateKeys(t *testing.T) {
 		{[]string{"-no-such-flag"}, 2},
 		{[]string{"-key"}, 2},
 		{[]string{"-key-p256"}, 2},
+		{[]string{"-script-key"}, 2},
 		{[]string{"-p256"}, 1},
 		{[]string{}, 1},
 		{[]string{"-print-public-key"}, 1},
 		{[]string{"-print-public-key-p256"}, 1},
+		{[]string{"-print-script-public-key"}, 1},
+		{[]string{"-sign-script", filepath.Join(t.TempDir(), "missing.json")}, 1},
 		{[]string{"-p256", filepath.Join(t.TempDir(), "SHA256SUMS")}, 1},
 	} {
 		var stdout, stderr strings.Builder
@@ -144,7 +153,7 @@ func TestRunNeverPrintsPrivateKeys(t *testing.T) {
 		if code != tc.code {
 			t.Errorf("%v: exit %d, want %d (%s)", tc.args, code, tc.code, out)
 		}
-		if strings.Contains(out, edCanary) || strings.Contains(out, p256Canary) {
+		if strings.Contains(out, edCanary) || strings.Contains(out, p256Canary) || strings.Contains(out, scriptCanary) {
 			t.Errorf("%v printed a private key:\n%s", tc.args, out)
 		}
 	}
@@ -196,5 +205,102 @@ func TestRunKeyFromEnvironmentOrFlag(t *testing.T) {
 	fields := strings.Fields(string(line))
 	if len(fields) != 2 || !verifyP256([]byte("0123abcd  rmm-agent-linux-amd64\n"), fields[1], envPub) {
 		t.Fatalf("the signature does not verify under the environment's key: %q", line)
+	}
+}
+
+func TestScriptSigningRoundTripAndRejection(t *testing.T) {
+	var genOut, genErr strings.Builder
+	if code := run([]string{"-gen-script-key"}, func(string) string { return "" }, &genOut, &genErr); code != 0 {
+		t.Fatalf("-gen-script-key failed (%d): %s", code, genErr.String())
+	}
+	var privKey, pubKey string
+	for _, line := range strings.Split(genOut.String(), "\n") {
+		if strings.HasPrefix(line, "RMM_SCRIPT_SIGNING_KEY=") {
+			privKey = strings.TrimPrefix(line, "RMM_SCRIPT_SIGNING_KEY=")
+		}
+		if strings.HasPrefix(line, "RMM_SCRIPT_SIGNING_PUBLIC_KEY=") {
+			pubKey = strings.TrimPrefix(line, "RMM_SCRIPT_SIGNING_PUBLIC_KEY=")
+		}
+	}
+	if privKey == "" || pubKey == "" {
+		t.Fatalf("missing generated script keys:\n%s", genOut.String())
+	}
+
+	getenv := func(name string) string {
+		if name == "RMM_SCRIPT_SIGNING_KEY" {
+			return privKey
+		}
+		return ""
+	}
+
+	// -print-script-public-key matches generated public key.
+	var pubOut strings.Builder
+	if code := run([]string{"-print-script-public-key"}, getenv, &pubOut, io.Discard); code != 0 || strings.TrimSpace(pubOut.String()) != pubKey {
+		t.Fatalf("-print-script-public-key: exit %d got %q want %q", code, pubOut.String(), pubKey)
+	}
+
+	dir := t.TempDir()
+	payload := protocol.ScriptSignaturePayload{
+		Version:       protocol.ScriptSignatureVersion,
+		Shell:         "bash",
+		ExecutionMode: protocol.ExecElevated,
+		Body:          "systemctl restart nginx\n",
+		Params:        []protocol.ScriptParamDef{{Name: "unit", Kind: "enum", Values: []string{"nginx"}}},
+		Variables:     []string{"DEPLOY_ENV"},
+	}
+
+	// 1. Canonical JSON payload file.
+	canonicalFile := filepath.Join(dir, "payload.json")
+	rawPayload, err := protocol.CanonicalScriptPayloadJSON(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(canonicalFile, rawPayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var sigOut, sigErr strings.Builder
+	if code := run([]string{"-sign-script", canonicalFile}, getenv, &sigOut, &sigErr); code != 0 {
+		t.Fatalf("-sign-script canonical failed (%d): %s", code, sigErr.String())
+	}
+	sig := strings.TrimSpace(sigOut.String())
+	if !strings.HasPrefix(sig, protocol.ScriptSignatureVersion+" ") {
+		t.Fatalf("unexpected signature: %q", sig)
+	}
+
+	// 2. API wrapper response JSON ({"payload": ...}) produces the exact same signature and verifies.
+	wrapperFile := filepath.Join(dir, "wrapper.json")
+	wrapperRaw, _ := json.Marshal(map[string]any{"script_id": "s1", "payload": payload})
+	if err := os.WriteFile(wrapperFile, wrapperRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var verifyOut, verifyErr strings.Builder
+	if code := run([]string{"-verify-script", "-sig", sig, "-script-public-key", pubKey, wrapperFile}, func(string) string { return "" }, &verifyOut, &verifyErr); code != 0 {
+		t.Fatalf("-verify-script wrapper failed (%d): %s", code, verifyErr.String())
+	}
+
+	// 3. Raw script file with -shell and -execution-mode.
+	rawScriptFile := filepath.Join(dir, "restart.sh")
+	if err := os.WriteFile(rawScriptFile, []byte("echo ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sigOut.Reset()
+	sigErr.Reset()
+	if code := run([]string{"-sign-script", "-shell", "bash", "-execution-mode", "elevated", rawScriptFile}, getenv, &sigOut, &sigErr); code != 0 {
+		t.Fatalf("-sign-script raw failed (%d): %s", code, sigErr.String())
+	}
+	rawSig := strings.TrimSpace(sigOut.String())
+	if code := run([]string{"-verify-script", "-shell", "bash", "-execution-mode", "elevated", "-sig", rawSig, "-script-public-key", pubKey, rawScriptFile}, func(string) string { return "" }, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("-verify-script raw control failed (%d)", code)
+	}
+
+	// Security regressions: wrong execution-mode, tampered body, or wrong public key must exit non-zero.
+	if code := run([]string{"-verify-script", "-shell", "bash", "-execution-mode", "sandboxed", "-sig", rawSig, "-script-public-key", pubKey, rawScriptFile}, func(string) string { return "" }, io.Discard, io.Discard); code == 0 {
+		t.Errorf("mismatched execution-mode verified")
+	}
+	if err := os.WriteFile(rawScriptFile, []byte("echo tampered\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := run([]string{"-verify-script", "-shell", "bash", "-execution-mode", "elevated", "-sig", rawSig, "-script-public-key", pubKey, rawScriptFile}, func(string) string { return "" }, io.Discard, io.Discard); code == 0 {
+		t.Errorf("tampered script verified")
 	}
 }

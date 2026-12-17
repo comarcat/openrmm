@@ -170,13 +170,13 @@ func TestRunJobRoutesQueriesAndParameters(t *testing.T) {
 	}
 	t.Cleanup(func() { runDeviceQuery = prevQuery })
 
-	prevEnv := runJobScriptEnv
+	prevEnv := runJobScript
 	var gotEnv []string
-	runJobScriptEnv = func(_ context.Context, shell, script string, env []string) (int, string, string) {
-		gotEnv = env
+	runJobScript = func(_ context.Context, spec scriptSpec) (int, string, string) {
+		gotEnv = spec.Env
 		return 0, "ran", ""
 	}
-	t.Cleanup(func() { runJobScriptEnv = prevEnv })
+	t.Cleanup(func() { runJobScript = prevEnv })
 
 	a.handleFrame(frameOf(t, protocol.MsgJob, protocol.JobMsg{JobID: "q1", Type: protocol.JobTypeDeviceQuery, Script: `{"query":"disk"}`}))
 	if res := queuedResult(t, a); !res.Success || res.Stdout != `{"ok":true}` || gotQuery != `{"query":"disk"}` {

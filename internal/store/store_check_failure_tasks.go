@@ -220,11 +220,11 @@ func (s *Store) CreateJobForCheckRun(ctx context.Context, j *models.Job, runID s
 		timeoutSec = models.DefaultJobTimeoutSec
 	}
 	if _, err := tx.Exec(ctx,
-		`INSERT INTO jobs (id, agent_id, type, description, shell, script, timeout_sec, status, requires_approval, created_by, task_id, batch_id,
-		   approved_by, autonomy, script_id, params, variables, requires_check_vars)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-		j.ID, j.AgentID, j.Type, j.Description, j.Shell, j.Script, timeoutSec, j.Status, j.RequiresApproval, j.CreatedBy, j.TaskID, j.BatchID,
-		j.ApprovedBy, j.Autonomy, j.ScriptID, jobParamsJSON(j.Params), jobVariablesJSON(j.Variables), true); err != nil {
+		`INSERT INTO jobs (id, agent_id, type, description, shell, script, timeout_sec, execution_mode, status, requires_approval, created_by, task_id, batch_id,
+		   approved_by, autonomy, script_id, params, variables, script_signature, script_param_defs, script_var_names, requires_check_vars)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+		j.ID, j.AgentID, j.Type, j.Description, j.Shell, j.Script, timeoutSec, models.StoredExecutionMode(j.ExecutionMode), j.Status, j.RequiresApproval, j.CreatedBy, j.TaskID, j.BatchID,
+		j.ApprovedBy, j.Autonomy, j.ScriptID, jobParamsJSON(j.Params), jobVariablesJSON(j.Variables), j.ScriptSignature, jobParamDefsJSON(j.ScriptParamDefs), jobVariablesJSON(j.ScriptVarNames), true); err != nil {
 		return nil, err
 	}
 	tag, err := tx.Exec(ctx, `UPDATE task_check_runs SET job_id=$2 WHERE id=$1 AND outcome=$3 AND job_id IS NULL`,

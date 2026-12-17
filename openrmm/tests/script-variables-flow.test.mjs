@@ -13,7 +13,7 @@ function harness(component, props, fail = false, source = code) {
     useEffect() {}, useToast: () => ({ success() {}, error(...args) { errors.push(args); } }), t: (key) => key, statusLabel: (v) => v,
     api: Object.fromEntries(['createScriptVariable', 'updateScriptVariable', 'setScriptVariableValue', 'runLibraryScript', 'runScript'].map((name) => [name, async (...args) => { calls.push({ name, args: JSON.parse(JSON.stringify(args)) }); if (fail) throw new Error('test failure'); }])),
     jobTimeoutValid: () => true,
-    ...Object.fromEntries(['Modal', 'Field', 'Input', 'Button', 'Select', 'Combobox', 'JobTimeoutField'].map((name) => [name, name])),
+    ...Object.fromEntries(['Modal', 'Field', 'Input', 'Button', 'Select', 'Combobox', 'JobTimeoutField', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((name) => [name, name])),
   };
   vm.createContext(sandbox); vm.runInContext(transformSync(source, { loader: 'jsx' }).code, sandbox);
   let tree;

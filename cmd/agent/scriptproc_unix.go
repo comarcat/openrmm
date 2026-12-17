@@ -7,19 +7,18 @@ import (
 	"syscall"
 )
 
-// killTreeOnCancel runs the script in its own process group and, when its
-// context ends (timeout or operator cancel), kills the whole group. Killing
-// only the shell would leave anything it started in the background running,
-// holding the output open, so the run would last until that child exits.
-func killTreeOnCancel(cmd *exec.Cmd) {
+// setProcessGroup starts the script in a process group of its own, so that a
+// signal to the group reaches everything the shell started in the background
+// that did not leave the group. Killing only the shell would leave those
+// running, holding the output open, so a run would last until they exited.
+func setProcessGroup(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setpgid = true
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
+}
+
+// killProcessGroup kills the group the script was started in.
+func killProcessGroup(pid int) error {
+	return syscall.Kill(-pid, syscall.SIGKILL)
 }

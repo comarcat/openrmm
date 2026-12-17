@@ -473,6 +473,22 @@ func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, 
 				continue
 			}
 		}
+		if c.Type == models.CheckScript && c.ExecutionMode == models.ExecSandboxed {
+			if endpoint == nil {
+				endpoint, err = s.store.GetAgent(ctx, agentID)
+				if err != nil {
+					s.recordError("read script check agent "+agentID, err)
+					return
+				}
+			}
+			if !models.AgentReadsExecutionMode(endpoint.Version) {
+				if _, err := s.store.MarkCheckUnknown(ctx, c.ID, agentID,
+					"Sandboxed script checks require agent "+models.MinAgentVersionExecutionMode+" or later; update the agent.", now); err != nil {
+					s.recordError("mark unsupported sandboxed script check "+c.ID, err)
+				}
+				continue
+			}
+		}
 		last, err := s.store.LastCheckActivity(ctx, c.ID, agentID)
 		if err != nil {
 			s.recordError("read last check result "+c.ID, err)
@@ -493,6 +509,11 @@ func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, 
 		msg := protocol.RunCheckMsg{
 			CheckID: c.ID, ExecutionID: execution.ID, Type: c.Type,
 			Config: c.Config, TimeoutSec: c.TimeoutSec,
+		}
+		if c.Type == models.CheckScript {
+			// Only a script check runs code the mode applies to; the other
+			// types are built into the agent.
+			msg.ExecutionMode = c.ExecutionMode
 		}
 		if frame, err := encode(protocol.MsgRunCheck, msg); err == nil {
 			if !s.hub.Send(agentID, frame) {
@@ -539,7 +560,7 @@ func (s *Scheduler) dispatchTasks(ctx context.Context, agentID string, siteID, c
 			}
 		}
 		tid := t.ID
-		if _, err := s.jobs.RunAutomatedWithTimeout(ctx, agentID, shell, script, "task: "+t.Name, &tid, t.TimeoutSec, library); err != nil {
+		if _, err := s.jobs.RunAutomatedWithTimeout(ctx, agentID, shell, script, "task: "+t.Name, &tid, t.TimeoutSec, t.ExecutionMode, library); err != nil {
 			log.Printf("scheduler: run task %s: %v", t.ID, err)
 		}
 	}

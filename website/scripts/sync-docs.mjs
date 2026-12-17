@@ -48,6 +48,7 @@ const GROUPS = [
   ['Security', [
     ['SECURITY.md', 'security', 'Security overview'],
     ['docs/07-guardrails-security.md', 'guardrails-security', 'Guardrails in depth'],
+    ['docs/26-script-privilege-separation.md', 'script-privilege-separation', 'Script sandboxing and signing'],
     ['docs/18-update-signing-runbook.md', 'update-signing-runbook', 'Signed updates'],
     ['docs/13-security-rollout.md', 'security-rollout', 'Hardening and rollout'],
   ]],

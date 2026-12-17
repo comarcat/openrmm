@@ -36,7 +36,7 @@ function harness({ allowUnapproved = false, perms } = {}) {
     cx: (...v) => v.filter(Boolean).join(' '),
     api: Object.fromEntries(['createJob', 'runLibraryScript'].map((name) => [name, async (...args) => { calls.push({ name, args: JSON.parse(JSON.stringify(args)) }); return {}; }])),
     jobTimeoutValid: () => true,
-    ...Object.fromEntries(['Field', 'Select', 'Input', 'Button', 'CodeEditor', 'Icon', 'EmptyState', 'Combobox', 'JobTimeoutField'].map((n) => [n, n])),
+    ...Object.fromEntries(['Field', 'Select', 'Input', 'Button', 'CodeEditor', 'Icon', 'EmptyState', 'Combobox', 'JobTimeoutField', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(form, { loader: 'jsx' }).code, sandbox);
@@ -160,7 +160,7 @@ test('the script editor runs the saved script, and waits for unsaved changes to 
   assert.match(editor, /const runBlocked = contentChanged && !readOnly;/);
   assert.match(editor, /onClick=\{\(\) => setRunOpen\(true\)\} disabled=\{runBlocked\}/, 'Run on device is off with unsaved changes');
   assert.match(editor, /runBlocked \? t\('script\.saveBeforeRun'\)/, 'and says why');
-  assert.match(editor, /<RunOnDevice script=\{\{ id: script\.id, name: script\.name, shell: script\.shell, body: script\.body, params: script\.params \|\| \[\], variables: script\.variables \|\| \[\] \}\}/,
+  assert.match(editor, /<RunOnDevice script=\{\{ id: script\.id, name: script\.name, shell: script\.shell, body: script\.body, params: script\.params \|\| \[\], variables: script\.variables \|\| \[\], execution_mode: script\.execution_mode, signed: !!script\.signed \}\}/,
     'the run gets the saved script, not the editor state');
 });
 

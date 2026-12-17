@@ -57,18 +57,21 @@ type state struct {
 }
 
 type agent struct {
-	wsURL           string
-	enrollToken     string
-	allowEnrollment bool
-	statePath       string
-	healthPath      string
-	st              state
-	send            chan []byte
-	quit            chan struct{}
-	mu              sync.Mutex
-	connMu          sync.Mutex
-	conn            *websocket.Conn
-	running         map[string]context.CancelFunc // job_id -> cancel, for in-flight jobs
+	wsURL                  string
+	enrollToken            string
+	allowEnrollment        bool
+	statePath              string
+	policyPath             string
+	policyExplicit         bool
+	scriptSigningPublicKey string
+	healthPath             string
+	st                     state
+	send                   chan []byte
+	quit                   chan struct{}
+	mu                     sync.Mutex
+	connMu                 sync.Mutex
+	conn                   *websocket.Conn
+	running                map[string]context.CancelFunc // job_id -> cancel, for in-flight jobs
 	// updateHeldSince is when running jobs first held back a self-update
 	// (zero while none is held). See updateHeldByJobs.
 	updateHeldSince time.Time
@@ -111,6 +114,10 @@ func (p *program) Start(_ service.Service) error {
 func (p *program) Stop(_ service.Service) error { close(p.a.quit); return nil }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == sandboxExecArg {
+		runSandboxExec()
+		return
+	}
 	wsURL := flag.String("server", envOr("RMM_SERVER_WS", "ws://localhost:8080/ws/agent"), "server agent WebSocket URL")
 	enroll := flag.String("enroll-token", os.Getenv("RMM_ENROLL_TOKEN"), "one-time enrollment token (used only with -enroll-only)")
 	statePath := flag.String("state", envOr("RMM_AGENT_STATE", "agent-state.json"), "path to the agent identity file")
@@ -120,6 +127,8 @@ func main() {
 	labMode := flag.Bool("lab-mode", envBool("RMM_LAB_MODE"), "allow insecure lab-only transport/update settings")
 	updateKey := flag.String("update-public-key", os.Getenv("RMM_UPDATE_PUBLIC_KEY"), "base64 or hex Ed25519 update public key(s); comma-separated to trust several during key rotation")
 	updateVerify := flag.String("update-verify", envOr("RMM_UPDATE_VERIFY", "strict"), "update verification mode: strict, warn, or off")
+	policyFile := flag.String("policy-file", os.Getenv("RMM_POLICY_FILE"), "path to the local endpoint execution policy JSON file (default: policy.json beside -state)")
+	scriptSigningKey := flag.String("script-signing-public-key", os.Getenv("RMM_SCRIPT_SIGNING_PUBLIC_KEY"), "base64 or hex Ed25519 public key(s) trusted for signed elevated scripts")
 	healthPath := flag.String("health-file", os.Getenv("RMM_HEALTH_FILE"), "write a health marker after authenticated connection")
 	printVer := flag.Bool("print-version", false, "print the agent version and exit (used to validate a self-update download)")
 	printFingerprint := flag.Bool("fingerprint", false, "print this device's encryption key fingerprint from the -state file and exit (compare it with the one an administrator reviews in the console)")
@@ -150,6 +159,8 @@ func main() {
 	}
 	runtimeUpdatePublicKey = strings.TrimSpace(*updateKey)
 	runtimeUpdateVerify = strings.TrimSpace(*updateVerify)
+	runtimePolicyFile = strings.TrimSpace(*policyFile)
+	runtimeScriptSigningPublicKey = strings.TrimSpace(*scriptSigningKey)
 	if *verifyOwnSignature != "" {
 		if err := verifyOwnArtifactSignature(*verifyOwnSignature); err != nil {
 			log.Print(err)
@@ -176,13 +187,19 @@ func main() {
 
 	a := &agent{
 		wsURL: *wsURL, enrollToken: *enroll, allowEnrollment: *enrollOnly,
-		statePath: *statePath, healthPath: *healthPath, quit: make(chan struct{}),
+		statePath: *statePath, policyPath: runtimePolicyFile, policyExplicit: runtimePolicyFile != "",
+		scriptSigningPublicKey: runtimeScriptSigningPublicKey,
+		healthPath:             *healthPath, quit: make(chan struct{}),
 		running: map[string]context.CancelFunc{}, runningChecks: map[string]struct{}{},
 		outbox: map[string]protocol.JobResultMsg{}, outboxPath: *statePath + ".outbox",
 		checkOutbox: map[string]protocol.CheckResultMsg{}, checkOutboxPath: *statePath + ".check-outbox",
 		started: map[string]time.Time{}, startedPath: *statePath + ".started",
 	}
 	hardenStateDir(*statePath)
+	if pol := a.effectiveLocalPolicy(); pol.Source != "default" || len(pol.ScriptSigningKeys) > 0 || pol.LoadError != "" {
+		log.Printf("security: local execution policy=%s allow_adhoc_scripts=%t script_signing_keys=%d source=%s",
+			pol.ExecutionPolicy, pol.AllowAdhocScripts, len(pol.ScriptSigningKeys), pol.Source)
+	}
 	a.loadState()
 	a.loadOutbox()
 	a.loadCheckOutbox()
@@ -218,6 +235,12 @@ func main() {
 	svcArgs = append(svcArgs, "-update-verify", updateVerifyMode())
 	if key := effectiveUpdatePublicKey(); key != "" {
 		svcArgs = append(svcArgs, "-update-public-key", key)
+	}
+	if runtimePolicyFile != "" {
+		svcArgs = append(svcArgs, "-policy-file", runtimePolicyFile)
+	}
+	if sk := effectiveScriptSigningPublicKey(); sk != "" {
+		svcArgs = append(svcArgs, "-script-signing-public-key", sk)
 	}
 	if *healthPath != "" {
 		svcArgs = append(svcArgs, "-health-file", *healthPath)
@@ -523,15 +546,9 @@ func (a *agent) handleFrame(raw []byte) {
 
 // runJob executes a script and reports the result. The job is registered so a
 // job_cancel from the server can kill the still-running process.
+//
 // runJobScript is the script runner, replaceable in tests.
-var runJobScript = runScriptCtx
-
-// runJobScriptEnv runs a released script with its parameters in the
-// environment. A variable for tests, like runJobScript.
-var runJobScriptEnv = runScriptCtxEnv
-
-// runJobScriptVars runs a script with script variables and secret redaction.
-var runJobScriptVars = runScriptCtxEnvSecrets
+var runJobScript = runScriptSpec
 
 // jobTimeout resolves a job's execution timeout (replaceable in tests).
 var jobTimeout = jobExecutionTimeout
@@ -578,32 +595,47 @@ func (a *agent) runJob(job protocol.JobMsg) {
 	case job.Type == protocol.JobTypeDeviceQuery:
 		log.Printf("running job %s (device query)", job.JobID)
 		exitCode, stdout, stderr = runDeviceQuery(ctx, job.Script)
-	case len(job.Params) > 0 || len(job.Vars) > 0:
-		log.Printf("running job %s (%s, %d parameters, %d variables)", job.JobID, job.Shell, len(job.Params), len(job.Vars))
-		env, err := paramEnv(job.Shell, job.Params)
-		if err == nil {
-			var extra []string
-			extra, err = varEnv(job.Shell, job.Vars)
-			env = append(env, extra...)
+	default:
+		mode, ok := protocol.ResolveExecutionMode(job.ExecutionMode)
+		if !ok {
+			// Refused before anything runs, like an expired job: a mode this
+			// agent does not understand must never run as another one.
+			exitCode, stderr, notStarted = 2, fmt.Sprintf("unsupported execution mode %q; update the agent", job.ExecutionMode), true
+			break
+		}
+		effNet, effCL, polErr := a.effectiveLocalPolicy().evaluateScriptJob(job, mode)
+		if polErr != nil {
+			log.Printf("job %s refused by local policy: %v", job.JobID, polErr)
+			exitCode, stderr, notStarted = 2, polErr.Error(), true
+			break
+		}
+		spec := scriptSpec{
+			Shell:               job.Shell,
+			Script:              job.Script,
+			Mode:                mode,
+			Network:             effNet,
+			ConstrainedLanguage: effCL,
+		}
+		log.Printf("running job %s (%s, %s, %d parameters, %d variables, timeout %s)", job.JobID, job.Shell, mode, len(job.Params), len(job.Vars), timeout)
+		var err error
+		if len(job.Params) > 0 || len(job.Vars) > 0 {
+			spec.Env, err = paramEnv(job.Shell, job.Params)
+			if err == nil {
+				var extra []string
+				extra, err = varEnv(job.Shell, job.Vars)
+				spec.Env = append(spec.Env, extra...)
+			}
+			for _, name := range job.SecretVars {
+				if value, ok := job.Vars[name]; ok {
+					spec.Secrets = append(spec.Secrets, value)
+				}
+			}
 		}
 		if err != nil {
 			exitCode, stderr = 2, err.Error()
 		} else {
-			if len(job.Vars) > 0 {
-				var secrets []string
-				for _, name := range job.SecretVars {
-					if value, ok := job.Vars[name]; ok {
-						secrets = append(secrets, value)
-					}
-				}
-				exitCode, stdout, stderr = runJobScriptVars(ctx, job.Shell, job.Script, env, secrets)
-			} else {
-				exitCode, stdout, stderr = runJobScriptEnv(ctx, job.Shell, job.Script, env)
-			}
+			exitCode, stdout, stderr = runJobScript(ctx, spec)
 		}
-	default:
-		log.Printf("running job %s (%s, timeout %s)", job.JobID, job.Shell, timeout)
-		exitCode, stdout, stderr = runJobScript(ctx, job.Shell, job.Script)
 	}
 	switch ctx.Err() {
 	case context.Canceled:
@@ -881,7 +913,8 @@ func (a *agent) telemetryLoop(done <-chan struct{}) {
 		go func() {
 			started := time.Now()
 			log.Print("inventory: collection started")
-			data := collectInventory()
+			pol := a.effectiveLocalPolicy()
+			data := collectInventoryWithPolicy(&pol)
 			if len(data) == 0 {
 				log.Print("inventory: collection failed; no snapshot queued")
 				return
@@ -1319,31 +1352,34 @@ func pythonInterpreter() (string, []string, error) {
 // when the process is killed by a timeout or an operator cancel, because it is
 // deferred in the caller rather than left to the child.
 func writeTempScript(script, extension string) (string, func(), error) {
-	f, err := os.CreateTemp("", "openrmm-script-*"+extension)
-	if err != nil {
-		return "", func() {}, err
-	}
-	cleanup := func() { _ = os.Remove(f.Name()) }
-	if err := f.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
-		f.Close()
-		cleanup()
-		return "", func() {}, err
-	}
-	if _, err := f.WriteString(script); err != nil {
-		f.Close()
-		cleanup()
-		return "", func() {}, err
-	}
-	if err := f.Close(); err != nil {
-		cleanup()
-		return "", func() {}, err
-	}
-	return f.Name(), cleanup, nil
+	return writeTempScriptInDir("", script, extension)
 }
 
-// runScriptCtx runs a script under the given context; canceling the context
-// (timeout or operator cancel) kills the process — and on Windows its whole
-// child tree (taskkill /T), so a stuck downloader/installer dies too.
+// scriptSpec is one script run: what to run, what it may see, and the
+// privilege tier it was approved for.
+type scriptSpec struct {
+	Shell, Script string
+	// Env is extra environment: a released script's parameters and the script
+	// variables, which reach it as data and never as script text.
+	Env []string
+	// Secrets are values redacted from whatever the script prints.
+	Secrets []string
+	// Mode is protocol.ExecSandboxed or protocol.ExecElevated. Elevated runs
+	// with the agent's own rights inside OS resource containment; sandboxed
+	// runs inside the OS-specific unprivileged/restricted worker (sandbox*.go)
+	// with isolated temporary storage and fail-closed containment.
+	Mode string
+	// Network optionally restricts outbound networking for a sandboxed run
+	// ("none" uses a Linux CLONE_NEWNET isolated namespace).
+	Network string
+	// ConstrainedLanguage optionally activates PowerShell ConstrainedLanguageMode
+	// for a sandboxed PowerShell script on Windows.
+	ConstrainedLanguage bool
+}
+
+// runScriptCtx runs a script under the given context as an elevated run, the
+// way every script ran before execution modes existed; canceling the context
+// (timeout or operator cancel) kills the process and everything it started.
 func runScriptCtx(ctx context.Context, shell, script string) (int, string, string) {
 	return runScriptCtxEnv(ctx, shell, script, nil)
 }
@@ -1354,6 +1390,10 @@ func runScriptCtxEnv(ctx context.Context, shell, script string, extraEnv []strin
 	return runScriptCtxEnvSecrets(ctx, shell, script, extraEnv, nil)
 }
 
+func runScriptCtxEnvSecrets(ctx context.Context, shell, script string, extraEnv, secretValues []string) (int, string, string) {
+	return runScriptSpec(ctx, scriptSpec{Shell: shell, Script: script, Env: extraEnv, Secrets: secretValues, Mode: protocol.ExecElevated})
+}
+
 // scriptOutputWait is how long a script's output may stay open once the script
 // has exited or been stopped: something it left running in the background can
 // hold it. Past that the run ends with the output read so far.
@@ -1361,57 +1401,94 @@ const scriptOutputWait = 5 * time.Second
 
 const scriptOutputHeldNote = "A process the script left running in the background kept its output open; output after the script exited is not included."
 
-func runScriptCtxEnvSecrets(ctx context.Context, shell, script string, extraEnv, secretValues []string) (int, string, string) {
+// runScriptSpec runs one script inside the containment of scriptproc.go (and
+// the unprivileged/restricted worker of sandbox*.go when Mode is sandboxed)
+// and returns its exit code, stdout and stderr.
+func runScriptSpec(ctx context.Context, spec scriptSpec) (int, string, string) {
+	shell, script, extraEnv, secretValues := spec.Shell, spec.Script, spec.Env, spec.Secrets
+	mode, ok := protocol.ResolveExecutionMode(spec.Mode)
+	if !ok {
+		return 2, "", fmt.Sprintf("unsupported execution mode %q; update the agent", spec.Mode)
+	}
+	spec.Mode = mode
+
 	var cmd *exec.Cmd
-	switch shell {
-	case "powershell":
-		cmd = exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script)
-	case "cmd":
+	var cont containment
+	var afterStart func() error
+	cleanup := func() {}
+
+	if mode == protocol.ExecSandboxed {
+		prep, code, err := prepareSandboxedRun(ctx, spec)
+		if err != nil {
+			return code, "", err.Error()
+		}
+		cmd, cont, afterStart, cleanup = prep.cmd, prep.cont, prep.afterStart, prep.cleanup
+	} else {
+		if spec.Network != "" || spec.ConstrainedLanguage {
+			return 2, "", "sandbox isolation options (network, constrained_language) apply only to sandboxed scripts"
+		}
+		switch shell {
+		case "powershell":
+			cmd = exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", script)
+		case "cmd":
+			if len(extraEnv) > 0 {
+				return 2, "", "cmd scripts cannot receive variables; use powershell"
+			}
+			cmd = exec.CommandContext(ctx, "cmd", "/C", script)
+		case "sh":
+			cmd = exec.CommandContext(ctx, "sh", "-c", script)
+		case "bash":
+			cmd = exec.CommandContext(ctx, "bash", "-c", script)
+		case "python":
+			interpreter, args, err := pythonInterpreter()
+			if err != nil {
+				return exitNoInterpreter, "", err.Error()
+			}
+			// Written to a file rather than passed with -c. Three reasons, all of
+			// which bite in practice: a traceback names the file and a line instead
+			// of "<string>", Windows caps a command line at ~32k characters, and a
+			// script full of quotes and newlines stops being an argument-quoting
+			// problem the moment it stops being an argument.
+			path, rmStage, err := writeTempScript(script, ".py")
+			if err != nil {
+				return 2, "", "cannot stage the script: " + err.Error()
+			}
+			cleanup = rmStage
+			cmd = exec.CommandContext(ctx, interpreter, append(args, path)...)
+			// Ask Python for UTF-8 stdio. Without it a redirected interpreter writes
+			// the system code page — cp1252 on a pt-BR Windows — whose accented bytes
+			// are not valid UTF-8, and the JSON layer then replaces each one with
+			// U+FFFD, losing it for good. Asking is lossless; decodeOutput is only
+			// the fallback for interpreters that ignore this.
+			//
+			// The environment variable rather than -X utf8: PEP 540's flag needs
+			// Python 3.7, and an older interpreter would fail the whole script with
+			// "unknown option" instead of merely mis-encoding it. PYTHONIOENCODING
+			// has been honoured since 2.6 and touches only stdio.
+			cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8")
+		default:
+			return 2, "", "unsupported shell: " + shell
+		}
 		if len(extraEnv) > 0 {
-			return 2, "", "cmd scripts cannot receive variables; use powershell"
+			if cmd.Env == nil {
+				cmd.Env = os.Environ()
+			}
+			cmd.Env = append(cmd.Env, extraEnv...)
 		}
-		cmd = exec.CommandContext(ctx, "cmd", "/C", script)
-	case "sh":
-		cmd = exec.CommandContext(ctx, "sh", "-c", script)
-	case "bash":
-		cmd = exec.CommandContext(ctx, "bash", "-c", script)
-	case "python":
-		interpreter, args, err := pythonInterpreter()
+		var err error
+		cont, err = containScript(cmd, false)
 		if err != nil {
-			return exitNoInterpreter, "", err.Error()
+			cleanup()
+			return -1, "", "cannot contain the script: " + err.Error()
 		}
-		// Written to a file rather than passed with -c. Three reasons, all of
-		// which bite in practice: a traceback names the file and a line instead
-		// of "<string>", Windows caps a command line at ~32k characters, and a
-		// script full of quotes and newlines stops being an argument-quoting
-		// problem the moment it stops being an argument.
-		path, cleanup, err := writeTempScript(script, ".py")
-		if err != nil {
-			return 2, "", "cannot stage the script: " + err.Error()
+		rmPrev := cleanup
+		cleanup = func() {
+			cont.release()
+			rmPrev()
 		}
-		defer cleanup()
-		cmd = exec.CommandContext(ctx, interpreter, append(args, path)...)
-		// Ask Python for UTF-8 stdio. Without it a redirected interpreter writes
-		// the system code page — cp1252 on a pt-BR Windows — whose accented bytes
-		// are not valid UTF-8, and the JSON layer then replaces each one with
-		// U+FFFD, losing it for good. Asking is lossless; decodeOutput is only
-		// the fallback for interpreters that ignore this.
-		//
-		// The environment variable rather than -X utf8: PEP 540's flag needs
-		// Python 3.7, and an older interpreter would fail the whole script with
-		// "unknown option" instead of merely mis-encoding it. PYTHONIOENCODING
-		// has been honoured since 2.6 and touches only stdio.
-		cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8")
-	default:
-		return 2, "", "unsupported shell: " + shell
 	}
-	if len(extraEnv) > 0 {
-		if cmd.Env == nil {
-			cmd.Env = os.Environ()
-		}
-		cmd.Env = append(cmd.Env, extraEnv...)
-	}
-	killTreeOnCancel(cmd)
+	defer cleanup()
+
 	// A process the script leaves in the background can hold its output open
 	// after the script itself has exited. Stop waiting for it shortly after.
 	cmd.WaitDelay = scriptOutputWait
@@ -1419,7 +1496,22 @@ func runScriptCtxEnvSecrets(ctx context.Context, shell, script string, extraEnv,
 	stderr := &limitedBuffer{limit: maxJobCaptureBytes}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		if afterStart != nil {
+			if startErr := afterStart(); startErr != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				return -1, "", "cannot start the script: " + startErr.Error()
+			}
+		}
+		if attachErr := cont.attach(cmd.Process); attachErr != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			return -1, "", "cannot start the script: " + attachErr.Error()
+		}
+		err = cmd.Wait()
+	}
 	exitCode := 0
 	// Notes the agent adds go after the cut, so a script that printed past the
 	// limit cannot push them out of what is kept.
@@ -1590,11 +1682,26 @@ func (a *agent) runCheck(chk protocol.RunCheckMsg) {
 		success, output = winServiceRunning(checkCtx, cfg.Service)
 	case "script":
 		var cfg struct {
-			Shell  string `json:"shell"`
-			Script string `json:"script"`
+			Shell               string `json:"shell"`
+			Script              string `json:"script"`
+			Network             string `json:"network"`
+			ConstrainedLanguage bool   `json:"constrained_language"`
 		}
 		_ = json.Unmarshal(chk.Config, &cfg)
-		code, out, errOut := runScriptCtx(checkCtx, cfg.Shell, cfg.Script)
+		mode, known := protocol.ResolveExecutionMode(chk.ExecutionMode)
+		if !known {
+			output = fmt.Sprintf("unsupported execution mode %q; update the agent", chk.ExecutionMode)
+			break
+		}
+		effNet, effCL, polErr := a.effectiveLocalPolicy().evaluateScriptCheck(mode, cfg.Network, cfg.ConstrainedLanguage)
+		if polErr != nil {
+			output = polErr.Error()
+			break
+		}
+		code, out, errOut := runJobScript(checkCtx, scriptSpec{
+			Shell: cfg.Shell, Script: cfg.Script, Mode: mode,
+			Network: effNet, ConstrainedLanguage: effCL,
+		})
 		fc := float64(code)
 		value, output, success = &fc, out+errOut, code == 0
 	default:
@@ -1678,6 +1785,10 @@ func serviceQueryResult(out []byte, cp int) (bool, string) {
 // ---------- inventory ----------
 
 func collectInventory() json.RawMessage {
+	return collectInventoryWithPolicy(nil)
+}
+
+func collectInventoryWithPolicy(pol *localPolicy) json.RawMessage {
 	hostname, _ := os.Hostname()
 	data := map[string]any{
 		"hostname":      hostname,
@@ -1686,6 +1797,9 @@ func collectInventory() json.RawMessage {
 		"num_cpu":       runtime.NumCPU(),
 		"agent_version": agentVersion,
 		"collected":     time.Now().UTC().Format(time.RFC3339),
+	}
+	if pol != nil {
+		data["local_policy"] = pol.inventorySummary()
 	}
 	if hi, err := host.Info(); err == nil {
 		data["platform"] = hi.Platform

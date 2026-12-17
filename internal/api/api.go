@@ -417,11 +417,14 @@ func (s *Server) Router() http.Handler {
 
 		r.With(s.requirePermission(models.PermScriptsView)).Get("/scripts", s.listScripts)
 		r.With(s.requirePermission(models.PermScriptsView)).Get("/scripts/{id}", s.getScript)
+		r.With(s.requirePermission(models.PermScriptsView)).Get("/scripts/{id}/signing-payload", s.getScriptSigningPayload)
 		r.With(s.requirePermission(models.PermJobsCreate)).Post("/devices/{id}/run-script", s.runLibraryScript)
 		r.With(s.requirePermission(models.PermScriptsManage)).Post("/scripts", s.createScript)
 		r.With(s.requirePermission(models.PermScriptsManage)).Put("/scripts/{id}", s.updateScript)
 		r.With(s.requirePermission(models.PermScriptsManage)).Delete("/scripts/{id}", s.deleteScript)
 		r.With(s.requirePermission(models.PermScriptsManage)).Post("/scripts/{id}/approve", s.approveScript)
+		r.With(s.requirePermission(models.PermScriptsManage)).Put("/scripts/{id}/signature", s.setScriptSignature)
+		r.With(s.requirePermission(models.PermScriptsManage)).Delete("/scripts/{id}/signature", s.clearScriptSignature)
 		r.With(s.requirePermission(models.PermScriptsManage), s.requirePermission(models.PermAIAutonomyManage)).
 			Post("/scripts/{id}/ai-release", s.setScriptAIRelease)
 		// Their own prefix rather than /scripts/categories: a category name is not
@@ -1738,12 +1741,15 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AgentID         string                    `json:"agent_id"`
-		Shell           string                    `json:"shell"`
-		Script          string                    `json:"script"`
-		Description     string                    `json:"description"`
-		TimeoutSec      models.OptionalTimeoutSec `json:"timeout_sec"`
-		RequireApproval *bool                     `json:"require_approval"`
+		AgentID     string                    `json:"agent_id"`
+		Shell       string                    `json:"shell"`
+		Script      string                    `json:"script"`
+		Description string                    `json:"description"`
+		TimeoutSec  models.OptionalTimeoutSec `json:"timeout_sec"`
+		// ExecutionMode is the privilege tier the script runs in. Omitted, it is
+		// sandboxed: full rights are chosen, never defaulted into.
+		ExecutionMode   models.OptionalExecutionMode `json:"execution_mode"`
+		RequireApproval *bool                        `json:"require_approval"`
 		// Variables are script variable names the job receives, as a library
 		// run's do. Only a caller who could bind them to a saved script may ask.
 		Variables []string `json:"variables"`
@@ -1753,6 +1759,7 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
+	mode := in.ExecutionMode.Resolve(models.DefaultExecutionMode)
 	if !s.requireAgent(w, r, in.AgentID) {
 		return
 	}
@@ -1767,10 +1774,10 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		require = false
 	}
 	if len(in.Variables) > 0 {
-		s.createJobWithVariables(w, r, in.AgentID, in.Shell, in.Script, in.Description, in.Variables, require, timeoutSec)
+		s.createJobWithVariables(w, r, in.AgentID, in.Shell, in.Script, in.Description, in.Variables, require, mode, timeoutSec)
 		return
 	}
-	job, err := s.jobs.Propose(r.Context(), in.AgentID, in.Shell, in.Script, in.Description, actorOf(r), require, timeoutSec)
+	job, err := s.jobs.Propose(r.Context(), in.AgentID, in.Shell, in.Script, in.Description, actorOf(r), require, mode, timeoutSec)
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
@@ -1787,7 +1794,7 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 // for approval like any job, unless require is false: the instance allows
 // skipping approval and this caller may (mayRunUnapproved), as for a library
 // run with variables.
-func (s *Server) createJobWithVariables(w http.ResponseWriter, r *http.Request, agentID, shell, script, description string, variables []string, require bool, timeoutSec int) {
+func (s *Server) createJobWithVariables(w http.ResponseWriter, r *http.Request, agentID, shell, script, description string, variables []string, require bool, mode string, timeoutSec int) {
 	if !hasPermission(r, models.PermScriptsManage) || !hasPermission(r, models.PermScriptsVariables) {
 		writeErr(w, http.StatusForbidden, "passing script variables to a job requires scripts.manage and scripts.variables")
 		return
@@ -1800,7 +1807,7 @@ func (s *Server) createJobWithVariables(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	job, err := s.jobs.ProposeWithVariables(r.Context(), agentID, shell, script, description, actorOf(r), names, require, timeoutSec)
+	job, err := s.jobs.ProposeWithVariables(r.Context(), agentID, shell, script, description, actorOf(r), names, require, mode, timeoutSec)
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
@@ -1841,16 +1848,27 @@ func (s *Server) createBulkJob(w http.ResponseWriter, r *http.Request) {
 		Params      map[string]any            `json:"params"`
 		Description string                    `json:"description"`
 		TimeoutSec  models.OptionalTimeoutSec `json:"timeout_sec"`
+		// ExecutionMode applies to an ad hoc script. A library script runs in
+		// the mode it was saved with.
+		ExecutionMode models.OptionalExecutionMode `json:"execution_mode"`
 	}
 	if err := decode(r, &in); err != nil {
 		if timeoutErr := (*models.TimeoutSecError)(nil); errors.As(err, &timeoutErr) {
 			writeErr(w, http.StatusBadRequest, timeoutErr.Error())
 			return
 		}
+		if modeErr := (*models.ExecutionModeError)(nil); errors.As(err, &modeErr) {
+			writeErr(w, http.StatusBadRequest, modeErr.Error())
+			return
+		}
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
 	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
+	if in.ScriptID != "" && in.ExecutionMode.Set {
+		writeErr(w, http.StatusBadRequest, "execution_mode is for ad hoc scripts; a library script runs in the mode it was saved with")
+		return
+	}
 	var library *models.Script
 	var params map[string]string
 	switch {
@@ -1947,7 +1965,7 @@ func (s *Server) createBulkJob(w http.ResponseWriter, r *http.Request) {
 	if library != nil {
 		batches, err = s.jobs.ProposeBulkScript(r.Context(), ids, library, params, in.Description, actorOf(r), timeoutSec)
 	} else {
-		batches, err = s.jobs.ProposeBulk(r.Context(), ids, in.Shell, in.Script, in.Description, actorOf(r), timeoutSec)
+		batches, err = s.jobs.ProposeBulk(r.Context(), ids, in.Shell, in.Script, in.Description, actorOf(r), in.ExecutionMode.Resolve(models.DefaultExecutionMode), timeoutSec)
 	}
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())

@@ -79,7 +79,7 @@ func editToolDef(name, what, fields, extra string) Tool {
 var editToolDefs = []Tool{
 	{Type: "function", Function: FunctionDef{
 		Name:        "list_scripts",
-		Description: "List the library scripts: id, name, category, shell, description, declared parameters and script variable names, and whether each is an AI proposal awaiting review. Use get_editable_object with kind script to read one script's body.",
+		Description: "List the library scripts: id, name, category, shell, description, declared parameters and script variable names, execution_mode (sandboxed or elevated), and whether each is an AI proposal awaiting review. Use get_editable_object with kind script to read one script's body.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"optional: only scripts whose name or category contains this text"}},"additionalProperties":false}`),
 	}},
 	{Type: "function", Function: FunctionDef{
@@ -90,11 +90,11 @@ var editToolDefs = []Tool{
 			"id":{"type":"string"}
 		},"required":["kind","id"],"additionalProperties":false}`),
 	}},
-	editToolDef("propose_script_edit", "library script", "name, description, category, shell, body, params, variables", ""),
-	editToolDef("propose_check_edit", "check", "name, config, warn_threshold, err_threshold, interval_sec, failure_count, recovery_count, hysteresis, cooldown_sec, timeout_sec, timeout_policy (count or ignore), enabled",
+	editToolDef("propose_script_edit", "library script", "name, description, category, shell, body, params, variables, execution_mode (only sandboxed: a proposal can lower a script's privilege, never raise it)", ""),
+	editToolDef("propose_check_edit", "check", "name, config, warn_threshold, err_threshold, interval_sec, failure_count, recovery_count, hysteresis, cooldown_sec, timeout_sec, timeout_policy (count or ignore), execution_mode (only sandboxed), enabled",
 		`"attach":{"type":"array","maxItems":50,"description":"policies or devices to apply it to as well","items":`+attachmentItems+`},
 		"detach":{"type":"array","maxItems":50,"description":"policies or devices to take it off","items":`+attachmentItems+`}`),
-	editToolDef("propose_task_edit", "scheduled task", "name, script_id, shell, script, schedule_kind, interval_sec, run_at_minute, days_of_week, run_at_minutes, timezone, timeout_sec, enabled, trigger_check_ids, trigger_on_warning, trigger_cooldown_sec, trigger_max_runs",
+	editToolDef("propose_task_edit", "scheduled task", "name, script_id, shell, script, schedule_kind, interval_sec, run_at_minute, days_of_week, run_at_minutes, timezone, timeout_sec, execution_mode (only sandboxed), enabled, trigger_check_ids, trigger_on_warning, trigger_cooldown_sec, trigger_max_runs",
 		`"attach":{"type":"array","maxItems":50,"items":`+attachmentItems+`},
 		"detach":{"type":"array","maxItems":50,"items":`+attachmentItems+`}`),
 	editToolDef("propose_policy_edit", "policy", "name, description, and enabled only to switch it off (switching it on goes through its activation review)",
@@ -157,7 +157,8 @@ func listScriptsTool(ctx context.Context, tc ToolContext, args json.RawMessage) 
 			continue
 		}
 		out = append(out, map[string]any{"id": s.ID, "name": s.Name, "category": s.Category, "shell": s.Shell,
-			"description": s.Description, "params": s.Params, "variables": s.Variables, "pending": s.Pending})
+			"description": s.Description, "params": s.Params, "variables": s.Variables, "pending": s.Pending,
+			"execution_mode": s.ExecutionMode})
 	}
 	return map[string]any{"scripts": out}, nil
 }
@@ -492,6 +493,9 @@ func validateEditedObject(kind string, object map[string]any, fields map[string]
 		}
 		if strings.TrimSpace(sc.Name) == "" {
 			return errors.New("name is required")
+		}
+		if _, err := models.NormalizeExecutionMode(models.StoredExecutionMode(sc.ExecutionMode)); err != nil {
+			return err
 		}
 		return autonomy.ValidateParamSchema(sc.Shell, sc.Params)
 	case models.EditPolicy:

@@ -42,10 +42,10 @@ func TestScriptVariableEnvironmentPreservesUserCaseAndLongValues(t *testing.T) {
 func TestScriptVariableOutputMaskedBeforeDurableOutbox(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	a := newDedupeAgent(t, path)
-	previous := runJobScriptVars
-	t.Cleanup(func() { runJobScriptVars = previous })
+	previous := runJobScript
+	t.Cleanup(func() { runJobScript = previous })
 	const secret = "synthetic-customer-key"
-	runJobScriptVars = func(context.Context, string, string, []string, []string) (int, string, string) {
+	runJobScript = func(context.Context, scriptSpec) (int, string, string) {
 		return 0, "out " + secret, "err " + secret
 	}
 	a.runJob(protocol.JobMsg{JobID: "vars", Type: "run_script", Shell: "sh", Script: "echo", Vars: map[string]string{"CUSTOM_KEY": secret}, SecretVars: []string{"CUSTOM_KEY"}})
@@ -146,13 +146,13 @@ func TestScriptVariablesNeverReplaceTheDeviceEnvironment(t *testing.T) {
 func TestScriptVariableCollisionFailsTheJobBeforeTheScriptRuns(t *testing.T) {
 	t.Setenv("LAB_DEVICE_SETTING", "device-value")
 	a := newDedupeAgent(t, filepath.Join(t.TempDir(), "state.json"))
-	previous := runJobScriptVars
-	t.Cleanup(func() { runJobScriptVars = previous })
+	previous := runJobScript
+	t.Cleanup(func() { runJobScript = previous })
 	ran := 0
 	var gotEnv []string
-	runJobScriptVars = func(_ context.Context, _ string, _ string, env []string, _ []string) (int, string, string) {
+	runJobScript = func(_ context.Context, spec scriptSpec) (int, string, string) {
 		ran++
-		gotEnv = env
+		gotEnv = spec.Env
 		return 0, "ok", ""
 	}
 	a.runJob(protocol.JobMsg{JobID: "collide", Type: "run_script", Shell: "sh", Script: "echo", Vars: map[string]string{"lab_device_setting": "attacker"}})

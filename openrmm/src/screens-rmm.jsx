@@ -632,6 +632,10 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
   const [cooldown, setCooldown] = useState(check?.cooldown_sec ?? 300);
   const [timeout, setTimeoutSec] = useState(check?.timeout_sec ?? 180);
   const [timeoutPolicy, setTimeoutPolicy] = useState(check?.timeout_policy || 'count');
+  // Only a script check runs a script, so only it has a mode; it starts sandboxed.
+  const [execMode, setExecMode] = useState(check?.execution_mode === 'elevated' ? 'elevated' : 'sandboxed');
+  const [sandboxNetNone, setSandboxNetNone] = useState(check?.config?.network === 'none');
+  const [constrainedLang, setConstrainedLang] = useState(!!check?.config?.constrained_language);
   const [enabled, setEnabled] = useState(check?.enabled ?? true);
   const [busy, setBusy] = useState(false);
   const ct = checkType(type);
@@ -640,9 +644,18 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
   const save = async () => {
     if (overrideLocked || overrideSaveBlocked) return;
     setBusy(true);
-    const config = ct.server ? serverRuleConfig(type, ruleCfg) : {}; if (ct.cfg) config[ct.cfg] = cfgVal; if (type === 'script') config.shell = shell; if (type === 'macservice') config.state = serviceState;
+    const config = ct.server ? serverRuleConfig(type, ruleCfg) : {}; if (ct.cfg) config[ct.cfg] = cfgVal;
+    if (type === 'script') {
+      config.shell = shell;
+      if (execMode === 'sandboxed') {
+        if (sandboxNetNone) config.network = 'none';
+        if (constrainedLang) config.constrained_language = true;
+      }
+    }
+    if (type === 'macservice') config.state = serviceState;
     const body = { type, name: name || ct.label, config, interval_sec: Number(interval), enabled,
-      failure_count: Number(failureCount), recovery_count: Number(recoveryCount), hysteresis: Number(hysteresis), cooldown_sec: Number(cooldown), timeout_sec: Number(timeout), timeout_policy: timeoutPolicy };
+      failure_count: Number(failureCount), recovery_count: Number(recoveryCount), hysteresis: Number(hysteresis), cooldown_sec: Number(cooldown), timeout_sec: Number(timeout), timeout_policy: timeoutPolicy,
+      execution_mode: type === 'script' ? execMode : 'sandboxed' };
     if (!ct.server && ct.dir !== 'state' && ct.dir !== 'script') { body.warn_threshold = Number(warn); body.err_threshold = Number(err); }
     try {
       if (check) { await api.updateCheck(check.id, body); await syncAttachments('check', check.id, initialAtts, atts); }
@@ -673,6 +686,20 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
         {ct.server && canManageOverrides && saveTargetsFirst && <p className="text-[12px] text-muted">{t('rules.overrideSaveTargetsFirst')}</p>}
         {overrideLocked && <p className="text-[12px] text-muted">{t('rules.overrideRestricted')}</p>}
         {type === 'script' && <Field label={t('deploy.shell')}><Select value={shell} onChange={(e) => setShell(e.target.value)}><option value="bash">bash</option><option value="sh">sh</option><option value="powershell">powershell</option><option value="cmd">cmd</option><option value="python">python</option></Select></Field>}
+        {type === 'script' && <ExecutionModeField value={execMode} onChange={(m) => { setExecMode(m); if (m === 'elevated') { setSandboxNetNone(false); setConstrainedLang(false); } }} className="w-full max-w-sm" />}
+        {type === 'script' && execMode === 'sandboxed' && (
+          <div className="rounded-xl border border-line bg-elevated/30 p-3 space-y-2.5" data-testid="check-sandbox-options">
+            <div className="text-[12px] font-semibold text-ink">{t('execmode.sandboxOptions')}</div>
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <Toggle checked={sandboxNetNone} onChange={setSandboxNetNone} />
+              <span><span className="block text-[12.5px] text-ink">{t('execmode.checkNetworkNone')}</span><span className="block text-[11.5px] text-muted">{t('execmode.checkNetworkNoneHint')}</span></span>
+            </label>
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <Toggle checked={constrainedLang} onChange={setConstrainedLang} />
+              <span><span className="block text-[12.5px] text-ink">{t('execmode.checkConstrainedLang')}</span><span className="block text-[11.5px] text-muted">{t('execmode.checkConstrainedLangHint')}</span></span>
+            </label>
+          </div>
+        )}
         {ct.cfg && <Field label={ct.cfgLabel}>{ct.cfg === 'script' ? <CodeEditor value={cfgVal} onChange={setCfgVal} shell={shell} minHeight={120} /> : <Input value={cfgVal} onChange={(e) => setCfgVal(e.target.value)} placeholder={ct.cfgPh} className="mono" />}</Field>}
         {type === 'macservice' && <Field label={t('check.service.state')}><Select value={serviceState} onChange={(e) => setServiceState(e.target.value)}><option value="running">{t('check.service.running')}</option><option value="loaded">{t('check.service.loaded')}</option></Select></Field>}
         {!ct.server && ct.dir !== 'state' && ct.dir !== 'script' && (
@@ -1055,6 +1082,8 @@ function TaskReview({ task, target, scriptName, checkNames, checksById, devMap, 
         <ReviewRow label={t('tasks.triggerMaxRuns')}>{task.trigger_max_runs || 3}</ReviewRow>
       </>}
       <ReviewRow label={t('review.timeout')}>{fmtDuration(task.timeout_sec || 600)}</ReviewRow>
+      <ReviewRow label={t('execmode.label')}><ExecutionModeBadge mode={task.execution_mode} />{task.script_id && <span className="ml-2 text-[11.5px] text-faint">{t('execmode.taskWithScript')}</span>}</ReviewRow>
+      <ExecutionModeNotice mode={task.execution_mode} />
       {task.proposed_by && <ReviewRow label={t('review.proposedByLabel')}>{task.proposed_by}</ReviewRow>}
       {task.script_id
         ? <ReviewRow label={t('review.script')}>{t('review.libraryScript', { name: scriptName || task.script_id })}</ReviewRow>
@@ -1076,6 +1105,8 @@ function CheckReview({ check, target }) {
       {!ct.server && <ReviewRow label={t('review.interval')}>{fmtInterval(check.interval_sec)}</ReviewRow>}
       {ct.server && check.config?.override_parent && <ReviewRow label={t('rules.overrideParent')}>{t('rules.overrideHelp')}</ReviewRow>}
       {!ct.server && <ReviewRow label={t('checks.timeouts')}>{t(check.timeout_policy === 'ignore' ? 'checks.timeoutIgnore' : 'checks.timeoutCount')}</ReviewRow>}
+      {check.type === 'script' && <ReviewRow label={t('execmode.label')}><ExecutionModeBadge mode={check.execution_mode} /></ReviewRow>}
+      {check.type === 'script' && <ExecutionModeNotice mode={check.execution_mode} />}
       {config && <CodeBlock code={config} shell="json" maxHeight={200} label={t('review.config')} />}
     </div>
   );
@@ -1244,6 +1275,10 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
   // and one from before zones existed shows as the UTC it runs in.
   const [timezone, setTimezone] = useState(task ? scheduleZone(task.timezone) : browserTimezone());
   const [timeoutSec, setTimeoutSec] = useState(task?.timeout_sec ?? 600);
+  // New tasks run sandboxed. Picking a saved script takes that script's mode,
+  // so a task is not left lower than the script it runs (the less privileged of
+  // the two applies), nor offered higher than the script allows.
+  const [execMode, setExecMode] = useState(task?.execution_mode === 'elevated' ? 'elevated' : 'sandboxed');
   const [enabled, setEnabled] = useState(task?.enabled ?? true);
   // A task that runs on check failure: its checks and limits.
   const [triggerChecks, setTriggerChecks] = useState(task?.trigger_check_ids || []);
@@ -1273,7 +1308,7 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
     setBusy(true);
     const sc = scripts.find((s) => s.id === scriptId);
     const cooldownSec = !cooldownEdited && task?.trigger_cooldown_sec ? task.trigger_cooldown_sec : cooldownNum * 60;
-    const body = { name: name || t('tasks.defaultName'), script_id: scriptId || undefined, shell: sc?.shell || (inline && task.shell) || 'bash', ...(inline ? { script: task.script } : {}), schedule_kind: kind, interval_sec: onFailure ? 0 : Number(intervalSec), run_at_minute: onFailure ? 0 : Number(minute), days_of_week: kind === 'weekly' ? daysOfWeek : 0, run_at_minutes: kind === 'weekly' ? times : [], timezone, enabled, timeout_sec: Number(timeoutSec),
+    const body = { name: name || t('tasks.defaultName'), script_id: scriptId || undefined, shell: sc?.shell || (inline && task.shell) || 'bash', ...(inline ? { script: task.script } : {}), schedule_kind: kind, interval_sec: onFailure ? 0 : Number(intervalSec), run_at_minute: onFailure ? 0 : Number(minute), days_of_week: kind === 'weekly' ? daysOfWeek : 0, run_at_minutes: kind === 'weekly' ? times : [], timezone, enabled, timeout_sec: Number(timeoutSec), execution_mode: execMode,
       ...(onFailure ? { trigger_check_ids: triggerChecks, trigger_on_warning: onWarning, trigger_cooldown_sec: cooldownSec, trigger_max_runs: maxRunsNum } : { trigger_check_ids: [] }) };
     try {
       // A task that runs on check failure has no targets: when switching from
@@ -1302,7 +1337,7 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
         <Field label={t('checks.name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('tasks.namePlaceholder')} /></Field>
         {!onFailure && <PolicyAttachmentActions kind="task" item={task} policyId={defaultPolicyId} onDone={onClose} />}
         {!onFailure && <Field label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>}
-        <Field label={t('tasks.col.script')}><Combobox value={scriptId} onChange={setScriptId} placeholder={t('tasks.chooseScript')}
+        <Field label={t('tasks.col.script')}><Combobox value={scriptId} onChange={(id) => { setScriptId(id); const s = scripts.find((x) => x.id === id); if (s) setExecMode(s.execution_mode === 'elevated' ? 'elevated' : 'sandboxed'); }} placeholder={t('tasks.chooseScript')}
           options={scripts.map((s) => ({ value: s.id, label: s.name }))} /></Field>
         {inline && <CodeBlock code={task.script} shell={task.shell} maxHeight={180} label={task.shell} />}
         <Field label={t('tasks.schedule')}>
@@ -1349,6 +1384,8 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
         </>}
         {kind !== 'interval' && !onFailure && <Field label={t('schedule.timezone')} hint={t('schedule.timezoneHint')}><TimezoneSelect value={timezone} onChange={setTimezone} /></Field>}
         <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
+        <ExecutionModeField value={execMode} onChange={setExecMode} className="w-full max-w-sm" />
+        {scriptId && <div className="text-[11.5px] text-faint -mt-2">{execMode === 'elevated' && scripts.find((s) => s.id === scriptId)?.execution_mode !== 'elevated' ? <span className="text-warn">{t('execmode.taskScriptSandboxed')}</span> : t('execmode.taskWithScript')}</div>}
         <label className="flex items-center gap-2.5"><Toggle checked={enabled} onChange={setEnabled} disabled={pendingReview} /><span className="text-[13px] text-ink">{t('checks.enabledLabel')}</span>{pendingReview && <ProposalBadge />}</label>
       </div>
       <div className="px-5 py-3.5 border-t border-line flex items-center gap-2">{task && can('tasks.manage') && <Button variant="danger" icon="trash" onClick={del}>{t('action.delete')}</Button>}<div className="flex-1" /><Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" loading={busy} disabled={!timeoutOk || !limitsOk} onClick={save}>{task ? t('tasks.save') : t('tasks.create')}</Button></div>

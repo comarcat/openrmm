@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/p1ngu/rmm/internal/protocol"
 )
 
 // Agent status values.
@@ -316,13 +318,16 @@ func (o OptionalTimeoutSec) Resolve(fallback int) int {
 
 // Job is a unit of work targeted at an agent (currently: run a script).
 type Job struct {
-	ID               string  `json:"id"`
-	AgentID          string  `json:"agent_id"`
-	Type             string  `json:"type"`
-	Description      string  `json:"description"`
-	Shell            string  `json:"shell"`
-	Script           string  `json:"script"`
-	TimeoutSec       int     `json:"timeout_sec"`
+	ID          string `json:"id"`
+	AgentID     string `json:"agent_id"`
+	Type        string `json:"type"`
+	Description string `json:"description"`
+	Shell       string `json:"shell"`
+	Script      string `json:"script"`
+	TimeoutSec  int    `json:"timeout_sec"`
+	// ExecutionMode is the privilege tier the script runs in (execution_mode.go),
+	// fixed when the job is created: what an approver reads is what runs.
+	ExecutionMode    string  `json:"execution_mode"`
 	Status           string  `json:"status"`
 	RequiresApproval bool    `json:"requires_approval"`
 	CreatedBy        string  `json:"created_by"`
@@ -330,15 +335,21 @@ type Job struct {
 	// CreatedByName and ApprovedByName are the usernames behind CreatedBy and
 	// ApprovedBy when those hold a user id (see store.jobCols), for display;
 	// empty otherwise. Never stored.
-	CreatedByName  string    `json:"created_by_name,omitempty"`
-	ApprovedByName string    `json:"approved_by_name,omitempty"`
-	TaskID         *string   `json:"task_id,omitempty"`
-	BatchID        *string   `json:"batch_id,omitempty"`
-	ExitCode       *int      `json:"exit_code,omitempty"`
-	Stdout         string    `json:"stdout"`
-	Stderr         string    `json:"stderr"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	CreatedByName  string `json:"created_by_name,omitempty"`
+	ApprovedByName string `json:"approved_by_name,omitempty"`
+	// RequiresAgentVersion is set while a sandboxed script job waits for its
+	// device's agent to be updated to that version or later (RFC #349). The job
+	// is neither failed nor sent: the console and the API show the message to
+	// update the agent, and the job runs once the device reports a version that
+	// enforces the mode. Never stored; see HeldForAgentUpdate.
+	RequiresAgentVersion string    `json:"requires_agent_version,omitempty"`
+	TaskID               *string   `json:"task_id,omitempty"`
+	BatchID              *string   `json:"batch_id,omitempty"`
+	ExitCode             *int      `json:"exit_code,omitempty"`
+	Stdout               string    `json:"stdout"`
+	Stderr               string    `json:"stderr"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 	// Autonomy says why the job ran without approval at the time: a device
 	// query its creator's role allows, or a script released in advance. Empty
 	// for every other job.
@@ -351,6 +362,13 @@ type Job struct {
 	// Variables are the script-variable names snapshotted when the job was
 	// created. The values are not stored on the job.
 	Variables []string `json:"variables,omitempty"`
+	// ScriptSignature, ScriptParamDefs and ScriptVarNames snapshot a signed
+	// library script's offline Ed25519 signature and signed input contract so
+	// endpoints enforcing signed_elevated_only or allow_adhoc_scripts=false
+	// can verify the job locally without trusting the server.
+	ScriptSignature string                    `json:"script_signature,omitempty"`
+	ScriptParamDefs []protocol.ScriptParamDef `json:"script_param_defs,omitempty"`
+	ScriptVarNames  []string                  `json:"script_var_names,omitempty"`
 	// RequiresCheckVars marks a job started by an on_check_failure task.
 	// At dispatch, if its task_check_runs row is gone (for example, deleted
 	// while the device was offline), dispatch fails closed instead of running

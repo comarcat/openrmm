@@ -41,13 +41,14 @@ func likePattern(s string) string {
 }
 
 // jobColsJ mirrors jobCols for queries aliasing jobs as `j`.
-const jobColsJ = `j.id, j.agent_id, j.type, j.description, j.shell, j.script, j.timeout_sec, j.status, j.requires_approval,
+const jobColsJ = `j.id, j.agent_id, j.type, j.description, j.shell, j.script, j.timeout_sec, j.execution_mode, j.status, j.requires_approval,
 	j.created_by, j.approved_by, j.task_id, j.batch_id, j.exit_code, j.stdout, j.stderr, j.created_at, j.updated_at,
-	j.autonomy, j.script_id, j.params, j.variables, j.requires_check_vars,
+	j.autonomy, j.script_id, j.params, j.variables, j.script_signature, j.script_param_defs, j.script_var_names, j.requires_check_vars,
 	COALESCE((SELECT u.username FROM users u WHERE u.id::text =
 		COALESCE(substring(j.created_by from '^(?:ai|mcp):([0-9a-f-]{36})$'), j.created_by)), ''),
 	COALESCE((SELECT u.username FROM users u WHERE u.id::text =
-		COALESCE(substring(j.approved_by from '^pre-approved by ([0-9a-f-]{36}) \(hash '), j.approved_by)), '')`
+		COALESCE(substring(j.approved_by from '^pre-approved by ([0-9a-f-]{36}) \(hash '), j.approved_by)), ''),
+	COALESCE((SELECT av.version FROM agents av WHERE av.id = j.agent_id), '')`
 
 // JobListOptions filters and pages ListJobsPage.
 type JobListOptions struct {

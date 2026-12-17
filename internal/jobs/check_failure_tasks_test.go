@@ -58,7 +58,7 @@ func (f *checkRunJobStore) CheckRunForJob(_ context.Context, jobID string) (*mod
 
 func checkRunService() (*Service, *checkRunJobStore, *variableSender) {
 	svc, vs, sender := variableService()
-	vs.versions["a1"] = models.MinAgentVersionCheckVars
+	vs.versions["a1"] = models.MinAgentVersionExecutionMode
 	fs := &checkRunJobStore{variableStore: vs, runs: map[string]*models.TaskCheckRun{}, pending: map[string]*models.TaskCheckRun{
 		"run-1": {ID: "run-1", TaskID: "task-1", CheckID: "check-1", AgentID: "a1", AlertID: "alert-1", Outcome: models.CheckRunStarted,
 			CheckName: "Spooler running", CheckType: models.CheckScript, CheckStatus: models.CheckFailing, CheckOutput: "Spooler is stopped"},
@@ -89,7 +89,7 @@ func TestRunForCheckRunLinksBeforeSendingAndCarriesTheCheck(t *testing.T) {
 	ctx := context.Background()
 	svc, fs, sender := checkRunService()
 	task := "task-1"
-	j, err := svc.RunForCheckRun(ctx, "a1", "bash", "systemctl restart cups", "task: Restart Spooler", &task, 120, nil, "run-1")
+	j, err := svc.RunForCheckRun(ctx, "a1", "bash", "systemctl restart cups", "task: Restart Spooler", &task, 120, "", nil, "run-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,11 +129,11 @@ func TestRunForCheckRunRefusesWithoutARun(t *testing.T) {
 	ctx := context.Background()
 	task := "task-1"
 	svc, fs, sender := checkRunService()
-	if _, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, nil, ""); err == nil {
+	if _, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, "", nil, ""); err == nil {
 		t.Fatal("a run without a check run was accepted")
 	}
 	plain, plainStore, plainSender := newSvc()
-	if _, err := plain.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, nil, "run-1"); err == nil || !strings.Contains(err.Error(), "not available") {
+	if _, err := plain.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, "", nil, "run-1"); err == nil || !strings.Contains(err.Error(), "not available") {
 		t.Fatalf("a store without check runs: %v", err)
 	}
 	if len(fs.jobs) != 0 || len(sender.frames) != 0 || len(plainStore.jobs) != 0 || plainSender.calls != 0 {
@@ -148,7 +148,7 @@ func TestRunForCheckRunFailsTheJobItCannotLink(t *testing.T) {
 	svc, fs, sender := checkRunService()
 	fs.linkErr = errors.New("DB unavailable")
 	task := "task-1"
-	if _, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, nil, "run-1"); err == nil || !strings.Contains(err.Error(), "link") {
+	if _, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, "", nil, "run-1"); err == nil || !strings.Contains(err.Error(), "link") {
 		t.Fatalf("link failure: %v", err)
 	}
 	if len(sender.frames) != 0 {
@@ -168,15 +168,15 @@ func TestRunForCheckRunRefusesWhatAnAutomatedRunRefuses(t *testing.T) {
 	task := "task-1"
 	for name, run := range map[string]func(*Service) error{
 		"pending library script": func(s *Service) error {
-			_, err := s.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, &models.Script{ID: "s1", Shell: "bash", Body: "echo", Pending: true}, "run-1")
+			_, err := s.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, "", &models.Script{ID: "s1", Shell: "bash", Body: "echo", Pending: true}, "run-1")
 			return err
 		},
 		"unknown shell": func(s *Service) error {
-			_, err := s.RunForCheckRun(ctx, "a1", "zsh", "echo", "task: x", &task, 60, nil, "run-1")
+			_, err := s.RunForCheckRun(ctx, "a1", "zsh", "echo", "task: x", &task, 60, "", nil, "run-1")
 			return err
 		},
 		"timeout out of range": func(s *Service) error {
-			_, err := s.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 1, nil, "run-1")
+			_, err := s.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 1, "", nil, "run-1")
 			return err
 		},
 	} {
@@ -197,7 +197,7 @@ func TestCheckVariablesOnlyForTheRunsOwnJob(t *testing.T) {
 	task := "task-1"
 
 	svc, fs, sender := checkRunService()
-	if _, err := svc.RunAutomatedWithTimeout(ctx, "a1", "bash", "echo", "task: scheduled", &task, 60); err != nil {
+	if _, err := svc.RunAutomatedWithTimeout(ctx, "a1", "bash", "echo", "task: scheduled", &task, 60, ""); err != nil {
 		t.Fatal(err)
 	}
 	msg := sentJob(t, sender.frames[0])
@@ -215,7 +215,7 @@ func TestCheckVariablesOnlyForTheRunsOwnJob(t *testing.T) {
 
 	svc, fs, sender = checkRunService()
 	fs.readErr = errors.New("DB unavailable")
-	j, err := svc.RunAutomatedWithTimeout(ctx, "a1", "bash", "echo", "task: scheduled", &task, 60)
+	j, err := svc.RunAutomatedWithTimeout(ctx, "a1", "bash", "echo", "task: scheduled", &task, 60, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestCheckVariablesFollowTheVariableRules(t *testing.T) {
 	task := "task-1"
 
 	svc, _, sender := checkRunService()
-	if _, err := svc.RunForCheckRun(ctx, "a1", "cmd", "net start spooler", "task: x", &task, 60, nil, "run-1"); err != nil {
+	if _, err := svc.RunForCheckRun(ctx, "a1", "cmd", "net start spooler", "task: x", &task, 60, "", nil, "run-1"); err != nil {
 		t.Fatal(err)
 	}
 	if msg := sentJob(t, sender.frames[0]); len(msg.Vars) != 0 {
@@ -243,7 +243,7 @@ func TestCheckVariablesFollowTheVariableRules(t *testing.T) {
 
 	svc, fs, sender := checkRunService()
 	fs.versions["a1"] = "0.10.9"
-	if _, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, nil, "run-1"); err != nil {
+	if _, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, models.ExecElevated, nil, "run-1"); err != nil {
 		t.Fatal(err)
 	}
 	if msg := sentJob(t, sender.frames[0]); len(msg.Vars) != 0 {
@@ -254,7 +254,7 @@ func TestCheckVariablesFollowTheVariableRules(t *testing.T) {
 	// RMM_CHECK_* / RMM_ALERT_ID, because its varEnv rejects those names.
 	svc, fs, sender = checkRunService()
 	fs.versions["a1"] = "0.13.2"
-	if _, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, nil, "run-1"); err != nil {
+	if _, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, models.ExecElevated, nil, "run-1"); err != nil {
 		t.Fatal(err)
 	}
 	msg := sentJob(t, sender.frames[0])
@@ -276,7 +276,7 @@ func TestPendingCheckFailureJobFailsClosedIfRunDeleted(t *testing.T) {
 	svc, fs, sender := checkRunService()
 	sender.offline = true
 	task := "task-1"
-	j, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, nil, "run-1")
+	j, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, "", nil, "run-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestCheckBuiltinsRespectEnvironmentSizeBudget(t *testing.T) {
 	fs.secret = strings.Repeat("s", scriptvars.MaxEnvironmentBytes-100)
 	task := "task-1"
 	sc := &models.Script{ID: "s1", Shell: "bash", Body: "echo", Variables: []string{"BIG"}}
-	j, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, sc, "run-1")
+	j, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, "", sc, "run-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestCheckOutputReachesTheScriptAsOneLine(t *testing.T) {
 	svc, fs, sender := checkRunService()
 	fs.pending["run-1"].CheckOutput = scriptvars.OneLine("line one\r\nline two\x00‮"+strings.Repeat("x", 3000), scriptvars.MaxCheckOutputVar)
 	task := "task-1"
-	if _, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, nil, "run-1"); err != nil {
+	if _, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, "", nil, "run-1"); err != nil {
 		t.Fatal(err)
 	}
 	out := sentJob(t, sender.frames[0]).Vars["RMM_CHECK_OUTPUT"]

@@ -182,7 +182,7 @@ func TestScriptVariablesFailClosedOnRedactionReadOrWrite(t *testing.T) {
 	}
 	// Control: an ordinary result is kept when it has no injected secrets.
 	svc, fs, _ := variableService()
-	j, _ := svc.Propose(context.Background(), "a1", "sh", "echo hi", "d", "user", false)
+	j, _ := svc.Propose(context.Background(), "a1", "sh", "echo hi", "d", "user", false, "")
 	if err := svc.OnResult(context.Background(), "a1", protocol.JobResultMsg{JobID: j.ID, Success: true, Stdout: "ordinary output"}); err != nil {
 		t.Fatal(err)
 	}
@@ -199,12 +199,12 @@ func TestScriptVariablesRequireCapableAgent(t *testing.T) {
 	if len(fs.jobs) != 0 {
 		t.Fatal("failed proposal created a job")
 	}
-	j, err := svc.Propose(context.Background(), "a1", "sh", "echo", "control", "user", false)
+	j, err := svc.Propose(context.Background(), "a1", "sh", "echo", "control", "user", false, models.ExecElevated)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(sender.frames) != 1 || j.Status != models.JobSent {
-		t.Fatal("ordinary old-agent run regressed")
+		t.Fatal("ordinary elevated old-agent run regressed")
 	}
 }
 
@@ -248,7 +248,7 @@ func TestScriptVariablesRejectLegacyCMDJobAndPreservePlainCMD(t *testing.T) {
 	if len(sender.frames) != 0 || fs.jobs[j.ID].Status != models.JobFailed {
 		t.Fatal("queued CMD job bypassed variable guard")
 	}
-	j, err = svc.Propose(ctx, "a1", "cmd", "echo control", "control", "user", false)
+	j, err = svc.Propose(ctx, "a1", "cmd", "echo control", "control", "user", false, "")
 	if err != nil || j.Status != models.JobSent || len(sender.frames) != 1 {
 		t.Fatal("ordinary CMD control refused")
 	}

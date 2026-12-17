@@ -113,7 +113,7 @@ normally necessary.
 
 | type | data | effect |
 |------|------|--------|
-| `job` | `{ job_id, type, shell, script, timeout_sec?, params?, vars?, secret_vars? }` | run it, reply with `job_result`. `type` `device_query` runs a built-in query instead of a shell; `timeout_sec` bounds execution (5–86400s, default 600s; older agents ignore it and keep 10m); `params` are a released script's parameters (see below) |
+| `job` | `{ job_id, type, shell, script, timeout_sec?, execution_mode?, sandbox_network?, constrained_language?, script_id?, script_signature?, script_param_defs?, script_var_names?, params?, vars?, secret_vars? }` | run it, reply with `job_result`. `type` `device_query` runs a built-in query instead of a shell; `timeout_sec` bounds execution (5–86400s, default 600s); `execution_mode` (`"sandboxed"` \| `"elevated"`, omitted = `"elevated"` for legacy servers) selects sandboxed worker isolation vs. full service-account rights (requires agent `0.15.0+` for `sandboxed`, fail-closed on older agents); `script_signature` carries an offline Ed25519 signature verified against endpoint-pinned keys when local policy requires it ([26](26-script-privilege-separation.md)) |
 | `job_result_ack` | `{ job_id }` | confirm a `job_result` was durably recorded; the agent drops it from its retry outbox |
 | `check_result_ack` | `{ execution_id }` | same for a `check_result`, keyed by the execution rather than the check: a result may be re-sent until it is acknowledged |
 | `remote_start` | `{ session_id, agent_ticket, kind, allow_files, no_chat?, e2e?, viewer_key?, guest_mode? }` | connect a remote module to the relay; the agent derives `/ws/remote` from its own control WebSocket origin. When `e2e` is true, the agent/sidecar signs an ephemeral delegation with its device identity key and binds the handshake to `viewer_key` (and `guest_mode` enforces view/control restrictions locally on the endpoint) |
@@ -121,7 +121,7 @@ normally necessary.
 | `credential_rotation_cancel` | `{ rotation_id }` | durably restore the prior credential and confirm it |
 | `credential_rotation_canceled_ack` | `{ rotation_id }` | server recorded restoration; drop the persisted confirmation retry |
 | `job_cancel` | `{ job_id }` | stop a job: reject it if it has not started, or kill the running process |
-| `run_check` | `{ check_id, execution_id, type, config, timeout_sec }` | run one monitoring check now, reply with `check_result`. `execution_id` identifies this run, so a retry is recognised as the same observation rather than a new one ([10](10-monitoring-policies.md)) |
+| `run_check` | `{ check_id, execution_id, type, config, timeout_sec, execution_mode? }` | run one monitoring check now, reply with `check_result`. `execution_id` identifies this run, so a retry is recognised as the same observation rather than a new one ([10](10-monitoring-policies.md)). For `type: "script"`, `execution_mode` (`"sandboxed"` \| `"elevated"`) and optional `config.network` (`"none"`) / `config.constrained_language` (`true`) control sandbox isolation ([26](26-script-privilege-separation.md)) |
 | `patch_scan` | `{ request_id?, refresh_metadata? }` | scan for missing OS patches, reply with `patch_report` carrying the same `request_id`. `refresh_metadata` asks for an isolated APT catalog refresh first ([16](16-patch-management.md)) |
 | `patch_install` | `{ request_id, identifiers }` | install only the explicit approved identifiers; an empty list is rejected, reply with `patch_result` |
 | `reboot` | `{ delay_seconds }` | reboot the host |

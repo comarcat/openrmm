@@ -253,6 +253,65 @@ function Select({ children, ...props }) {
     </div>
   );
 }
+// ExecutionModeBadge names the privilege tier a script runs in (issue #349).
+// Elevated runs with the agent's own rights (SYSTEM on Windows, root elsewhere):
+// it is the exception and the one a reviewer has to notice, so it is the one
+// that is lit. Sandboxed is the quiet default. A row without a mode shows
+// nothing rather than a claim.
+function ExecutionModeBadge({ mode, size = 'md', className }) {
+  if (mode !== 'elevated' && mode !== 'sandboxed') return null;
+  const elevated = mode === 'elevated';
+  const small = size === 'sm';
+  return (
+    <span title={t(elevated ? 'execmode.elevatedHint' : 'execmode.sandboxedHint')}
+      className={cx('inline-flex items-center gap-1 rounded-md border font-semibold whitespace-nowrap',
+        elevated ? 'text-warn bg-warnsoft border-warn/40' : 'text-faint bg-raised border-line2',
+        small ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-[3px] text-[11.5px]', className)}>
+      <Icon name={elevated ? 'shield' : 'lock'} size={small ? 10 : 12} />
+      {t(elevated ? 'execmode.elevated' : 'execmode.sandboxed')}
+    </span>
+  );
+}
+// ExecutionModeNotice is what a reviewer reads next to an elevated script,
+// where it waits for approval or for a review. Nothing is shown for a
+// sandboxed one: the notice would be noise on the common case.
+function ExecutionModeNotice({ mode, text, className }) {
+  if (mode !== 'elevated') return null;
+  return (
+    <div role="note" className={cx('rounded-lg border border-warn/30 bg-warnsoft px-3 py-2 text-[12px] text-warn flex items-start gap-2', className)}>
+      <Icon name="shield" size={13} className="mt-0.5 shrink-0" />
+      <span>{text || t('execmode.reviewElevated')}</span>
+    </div>
+  );
+}
+// AgentUpdateNotice tells an operator that a sandboxed script is on hold, not
+// failed, because the device's agent predates the mode and would run it with
+// full rights: the job is sent once the agent is updated. Shown on the card
+// itself, not behind the expander, since a held job would otherwise look stuck.
+function AgentUpdateNotice({ version, count, className }) {
+  if (!version) return null;
+  return (
+    <div role="note" className={cx('rounded-lg border border-warn/30 bg-warnsoft px-3 py-2 text-[12px] text-warn flex items-start gap-2', className)}>
+      <Icon name="download" size={13} className="mt-0.5 shrink-0" />
+      <span>{count ? t('execmode.updateAgentBatch', { version, n: count }) : t('execmode.updateAgent', { version })}</span>
+    </div>
+  );
+}
+// ExecutionModeField picks the tier. It starts on sandboxed wherever something
+// new is created, so full rights are a choice made on this screen, and it says
+// what each one means beside the choice.
+function ExecutionModeField({ value, onChange, className, disabled }) {
+  const elevated = value === 'elevated';
+  return (
+    <Field label={t('execmode.label')} className={className}
+      hint={<span className={elevated ? 'text-warn' : undefined}>{t(elevated ? 'execmode.elevatedHint' : 'execmode.sandboxedHint')}</span>}>
+      <Select aria-label={t('execmode.label')} value={elevated ? 'elevated' : 'sandboxed'} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+        <option value="sandboxed">{t('execmode.sandboxed')}</option>
+        <option value="elevated">{t('execmode.elevatedOption')}</option>
+      </Select>
+    </Field>
+  );
+}
 // TimezoneSelect lists every IANA zone this browser knows, UTC first, and
 // keeps the current value even when the browser does not list it.
 function TimezoneSelect({ value, onChange, ...props }) {
@@ -813,7 +872,7 @@ function ListPager({ name, pageSize, onPageSize, info, onPage, standalone = fals
 
 Object.assign(window, {
   cx, timeAgo, fmtTime, fmtClock, minuteToHHMM, browserTimezone, scheduleZone, TimezoneSelect, useQuery, useMutation, useToast, ToastProvider,
-  Button, Spinner, StatusPill, STATUS_META, statusLabel, Card, Drawer, Modal, Tabs, Field, Input, JobTimeoutField, Textarea, Select, Combobox, Toggle, inputCls,
+  Button, Spinner, StatusPill, STATUS_META, statusLabel, Card, Drawer, Modal, Tabs, Field, Input, JobTimeoutField, ExecutionModeBadge, ExecutionModeNotice, AgentUpdateNotice, ExecutionModeField, Textarea, Select, Combobox, Toggle, inputCls,
   Avatar, RoleBadge, Kbd, Skeleton, EmptyState, ErrorBoundary, Tip, CopyButton, CodeBlock, CodeEditor, OutputBlock, Sparkline, ConfirmDialog, FormDialog,
   csvEscape, toCSV, downloadText,
   LIST_PAGE_SIZES, MIN_LIST_PAGE_SIZE, shouldShowListPager, readListPageSize, saveListPageSize, pageMeta, pageList, useListPaging, ListPager,

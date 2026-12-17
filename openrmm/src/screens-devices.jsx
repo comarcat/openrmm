@@ -492,6 +492,9 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
   const [script, setScript] = useState('');
   const [desc, setDesc] = useState('');
   const [timeoutSec, setTimeoutSec] = useState(600);
+  // Typed text runs sandboxed unless the operator chooses otherwise; a saved
+  // script runs in the mode it was saved with, which is not chosen here.
+  const [execMode, setExecMode] = useState('sandboxed');
   const [busy, setBusy] = useState(false);
   // The script is typed here ('text') or is a saved one run by id ('library'),
   // which takes its parameters and script variables to every device.
@@ -510,7 +513,7 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
     setLibId(id);
     setValues(Object.fromEntries(((s && s.params) || []).map((p) => [p.name, p.kind === 'enum' ? (p.values || [])[0] || '' : ''])));
   };
-  useEffect(() => { if (open) { setSel({}); setQ(''); setCompanyF(''); setSiteF(''); setDeptF(''); setScript(''); setDesc(''); setTimeoutSec(600); setShell('bash'); setSource('text'); setLibId(''); setValues({}); } }, [open]);
+  useEffect(() => { if (open) { setSel({}); setQ(''); setCompanyF(''); setSiteF(''); setDeptF(''); setScript(''); setDesc(''); setTimeoutSec(600); setExecMode('sandboxed'); setShell('bash'); setSource('text'); setLibId(''); setValues({}); } }, [open]);
 
   const clientOfSite = (sid) => (sites.find((s) => s.id === sid) || {}).client_id;
   const companyOf = (d) => clientOfSite(d.site_id);
@@ -535,7 +538,7 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
       // the operator wrote something, as a run from one device is.
       const body = lib
         ? { agent_ids: ids, script_id: lib.id, ...(declared.length ? { params: values } : {}), ...(desc ? { description: desc } : {}), ...timeout }
-        : { agent_ids: ids, shell, script, description: desc || t('deploy.defaultDesc', { devices: tn('bulk.devices', ids.length) }), ...timeout };
+        : { agent_ids: ids, shell, script, execution_mode: execMode, description: desc || t('deploy.defaultDesc', { devices: tn('bulk.devices', ids.length) }), ...timeout };
       const r = await api.createBulkJob(body);
       toast.success(t('deploy.created'), r.companies > 1 ? t('deploy.createdSplit', { jobs: tn('bulk.jobs', r.count), companies: r.companies }) : t('deploy.createdOne', { jobs: tn('bulk.jobs', r.count) }));
       onClose();
@@ -586,6 +589,11 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
                   <Combobox value={libId} onChange={pickScript} placeholder={t('deploy.pickScript')} options={libraryScriptOptions(runnable)} />
                 </Field>
                 {lib && <>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <ExecutionModeBadge mode={lib.execution_mode} />
+                    {lib.signed && <span className="inline-flex items-center gap-1 rounded-md bg-oksoft border border-ok/25 text-ok px-1.5 py-0.5 text-[10.5px] font-semibold"><Icon name="shield" size={11} />{t('script.signedBadge')}</span>}
+                  </div>
+                  <ExecutionModeNotice mode={lib.execution_mode} />
                   {(lib.variables || []).length > 0 && (
                     <div className="flex items-start gap-2 rounded-xl border border-line bg-elevated/50 px-3 py-2.5 text-[12px] text-ink">
                       <Icon name="info" size={14} className="mt-0.5 shrink-0 text-brandhi" />
@@ -611,6 +619,7 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
                   script that uses them is deployed from the library. */}
               <Field label={t('deploy.script')} hint={t(canLibrary ? 'deploy.noVariablesHint' : 'deploy.noVariablesHintNoLibrary')}><CodeEditor value={script} onChange={setScript} shell={shell} minHeight={150} placeholder={t('deploy.scriptPlaceholder')} /></Field>
             </>}
+            {source !== 'library' && <ExecutionModeField value={execMode} onChange={setExecMode} />}
             <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
           </div>
         </div>
@@ -2624,6 +2633,9 @@ function RunScriptForm({ device, onCreated }) {
   const [shell, setShell] = useState(defShell);
   const [desc, setDesc] = useState('');
   const [timeoutSec, setTimeoutSec] = useState(600);
+  // A new script runs sandboxed unless chosen otherwise; a copy of a saved
+  // script starts in the mode that script has.
+  const [execMode, setExecMode] = useState('sandboxed');
   // The editor starts empty with the sample as its placeholder. Starting it
   // with the sample as text made every new script begin with deleting it.
   const [script, setScript] = useState('');
@@ -2636,8 +2648,8 @@ function RunScriptForm({ device, onCreated }) {
   const [lib, setLib] = useState(null);
   const [values, setValues] = useState({});
   const declared = lib?.params || [];
-  const bound = !!lib && ((lib.variables || []).length > 0 || declared.length > 0);
-  const byId = bound && script === lib.body && shell === lib.shell;
+  const bound = !!lib && ((lib.variables || []).length > 0 || declared.length > 0 || !!lib.signed);
+  const byId = bound && script === lib.body && shell === lib.shell && execMode === (lib.execution_mode === 'elevated' ? 'elevated' : 'sandboxed');
   const edited = bound && !byId;
   const missing = byId && declared.some((p) => !values[p.name]);
   // Someone who may bind script variables to a saved script (scripts.manage
@@ -2649,7 +2661,7 @@ function RunScriptForm({ device, onCreated }) {
   const [vars, setVars] = useState([]);
   const adHocVars = canBind && !byId && shell !== 'cmd' ? vars : [];
   const pickable = (varsQ.data?.variables || []).filter((v) => !v.pending && !vars.includes(v.name)).map((v) => ({ value: v.name, label: v.name }));
-  const clear = () => { setScript(''); setDesc(''); setTimeoutSec(600); setShell(defShell); setLib(null); setValues({}); setVars([]); };
+  const clear = () => { setScript(''); setDesc(''); setTimeoutSec(600); setExecMode('sandboxed'); setShell(defShell); setLib(null); setValues({}); setVars([]); };
   const [busy, setBusy] = useState(false);
   const [runNow, setRunNow] = useState(false);
   const scriptsQ = useQuery(['scripts-pick'], () => can('scripts.view') ? api.listScripts() : Promise.resolve({ scripts: [] }), { invalidateOn: ['scripts'] });
@@ -2669,7 +2681,7 @@ function RunScriptForm({ device, onCreated }) {
       // The default limit is left out, as before limits could be set.
       const timeout = Number(timeoutSec) !== 600 ? { timeout_sec: Number(timeoutSec) } : {};
       if (byId) await api.runLibraryScript(device.id, lib.id, values, { direct, ...timeout });
-      else await api.createJob({ agent_id: device.id, shell, script, description: desc || t('run.defaultDesc'), require_approval: !direct, ...(adHocVars.length ? { variables: adHocVars } : {}), ...timeout });
+      else await api.createJob({ agent_id: device.id, shell, script, description: desc || t('run.defaultDesc'), require_approval: !direct, execution_mode: execMode, ...(adHocVars.length ? { variables: adHocVars } : {}), ...timeout });
       if (direct) toast.success(t('run.dispatched'), t('run.runningOn', { host: device.hostname }));
       else toast.success(t('run.created'), t('run.queued'));
       onCreated();
@@ -2707,17 +2719,20 @@ function RunScriptForm({ device, onCreated }) {
           <Combobox value="" placeholder={t('run.startFrom')} options={libraryScriptOptions(scriptsQ.data?.scripts || [])} onChange={(id) => {
             const s = (scriptsQ.data?.scripts || []).find((x) => x.id === id);
             if (!s) return;
-            setScript(s.body); setShell(s.shell); setDesc(s.name); setLib(s);
+            setScript(s.body); setShell(s.shell); setDesc(s.name); setLib(s); setExecMode(s.execution_mode === 'elevated' ? 'elevated' : 'sandboxed');
             // An edited copy keeps the script's names for whoever may pass them.
             setVars(canBind ? (s.variables || []) : []);
             setValues(Object.fromEntries((s.params || []).map((p) => [p.name, p.kind === 'enum' ? (p.values || [])[0] || '' : ''])));
-            const carries = (s.variables || []).length > 0 || (s.params || []).length > 0;
+            const carries = (s.variables || []).length > 0 || (s.params || []).length > 0 || !!s.signed;
             toast.info(t('run.loaded', { name: s.name }), carries ? t('run.loadedBoundHint') : t('run.loadedHint'));
           }} />
         </Field>
       </div>
       <Field label={t('common.description')}><Input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={t('run.whatDoes')} /></Field>
       <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
+      {byId
+        ? <div className="space-y-2"><ExecutionModeBadge mode={lib.execution_mode} /><ExecutionModeNotice mode={lib.execution_mode} /></div>
+        : <ExecutionModeField value={execMode} onChange={setExecMode} />}
       <Field label={t('deploy.script')}><CodeEditor value={script} onChange={setScript} shell={shell} minHeight={220} placeholder={sample} /></Field>
       {byId && (
         <div className="rounded-xl border border-line bg-elevated/50 px-3.5 py-3 space-y-3" data-run="library">
@@ -2737,7 +2752,7 @@ function RunScriptForm({ device, onCreated }) {
           <span className="flex-1 min-w-[220px] text-[12.5px] text-ink">{canBind
             ? t('run.libraryEditedVars', { name: lib.name }) + (declared.length ? ' ' + t('run.libraryEditedParams') : '')
             : t('run.libraryEdited', { name: lib.name })}</span>
-          <Button size="sm" variant="secondary" onClick={() => { setScript(lib.body); setShell(lib.shell); setVars(canBind ? (lib.variables || []) : []); }}>{t('run.undoEdits')}</Button>
+          <Button size="sm" variant="secondary" onClick={() => { setScript(lib.body); setShell(lib.shell); setExecMode(lib.execution_mode === 'elevated' ? 'elevated' : 'sandboxed'); setVars(canBind ? (lib.variables || []) : []); }}>{t('run.undoEdits')}</Button>
         </div>
       )}
       {canBind && !byId && (

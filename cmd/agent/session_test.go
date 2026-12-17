@@ -22,8 +22,8 @@ import (
 func TestRunOnceServesASessionEndToEnd(t *testing.T) {
 	t.Setenv("RMM_AUTO_UPDATE", "0")
 	previous := runJobScript
-	runJobScript = func(ctx context.Context, shell, script string) (int, string, string) {
-		return 0, "hello from " + shell, ""
+	runJobScript = func(ctx context.Context, spec scriptSpec) (int, string, string) {
+		return 0, "hello from " + spec.Shell, ""
 	}
 	t.Cleanup(func() { runJobScript = previous })
 

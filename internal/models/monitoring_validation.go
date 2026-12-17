@@ -43,6 +43,18 @@ func ValidateCheck(c *Check) error {
 	if c.Name == "" || len(c.Name) > 200 {
 		return fmt.Errorf("name is required and must be at most 200 characters")
 	}
+	// The mode applies to script checks only; every other type is built into
+	// the agent and runs no script. Those are stored as sandboxed so a console
+	// never shows full rights on a check that has none. An empty mode is left
+	// for the store: sandboxed on create, the existing one on update.
+	if c.ExecutionMode != "" {
+		if _, err := NormalizeExecutionMode(c.ExecutionMode); err != nil {
+			return err
+		}
+	}
+	if c.Type != CheckScript {
+		c.ExecutionMode = ExecSandboxed
+	}
 	if IsServerRule(c.Type) {
 		// The server evaluates these from what it knows: no interval, timeout,
 		// thresholds or failure counts of the agent's kind apply. They are
@@ -138,14 +150,22 @@ func ValidateCheck(c *Check) error {
 		c.WarnThreshold, c.ErrThreshold = nil, nil
 	case CheckScript:
 		var cfg struct {
-			Shell  string `json:"shell"`
-			Script string `json:"script"`
+			Shell               string `json:"shell"`
+			Script              string `json:"script"`
+			Network             string `json:"network,omitempty"`
+			ConstrainedLanguage bool   `json:"constrained_language,omitempty"`
 		}
 		if err := json.Unmarshal(c.Config, &cfg); err != nil || !SupportedShell(cfg.Shell) {
 			return fmt.Errorf("script config.shell is required and must be supported")
 		}
 		if strings.TrimSpace(cfg.Script) == "" {
 			return fmt.Errorf("script config.script is required")
+		}
+		if cfg.Network != "" && cfg.Network != protocol.SandboxNetworkNone {
+			return fmt.Errorf("script config.network must be empty or %q", protocol.SandboxNetworkNone)
+		}
+		if c.ExecutionMode == ExecElevated && (cfg.Network != "" || cfg.ConstrainedLanguage) {
+			return fmt.Errorf("sandbox isolation options (network, constrained_language) require execution_mode %q", ExecSandboxed)
 		}
 		c.WarnThreshold, c.ErrThreshold = nil, nil
 	}
@@ -158,6 +178,13 @@ func ValidateSchedule(t *Task) error {
 		return err
 	}
 	t.Timezone = tz
+	// An empty mode is left for the store: sandboxed on create, the existing
+	// one on update. Anything else must be one of the two modes.
+	if t.ExecutionMode != "" {
+		if _, err := NormalizeExecutionMode(t.ExecutionMode); err != nil {
+			return err
+		}
+	}
 	timeout, err := NormalizeJobTimeout(t.TimeoutSec)
 	if err != nil {
 		return err

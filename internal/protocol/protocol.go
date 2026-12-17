@@ -210,6 +210,58 @@ type JobMsg struct {
 	// it into the script text. Agents before 0.11.0 ignore the field.
 	Vars       map[string]string `json:"vars,omitempty"`
 	SecretVars []string          `json:"secret_vars,omitempty"`
+	// ExecutionMode is the privilege tier the script runs in: ExecSandboxed or
+	// ExecElevated (RFC #349). A server that predates the field sends none,
+	// which the agent reads as elevated, what such a server always meant. A
+	// value the agent does not know is refused rather than guessed at.
+	// Agents before 0.15.0 ignore the field, so the server refuses to dispatch
+	// sandboxed jobs to them.
+	ExecutionMode string `json:"execution_mode,omitempty"`
+	// SandboxNetwork optionally restricts outbound network access for a
+	// sandboxed run ("none" enables an isolated network namespace on Linux).
+	SandboxNetwork string `json:"sandbox_network,omitempty"`
+	// ConstrainedLanguage optionally forces PowerShell ConstrainedLanguageMode
+	// for a sandboxed PowerShell script on Windows.
+	ConstrainedLanguage bool `json:"constrained_language,omitempty"`
+	// ScriptID identifies the library script this job was built from (empty
+	// for ad-hoc scripts). Endpoints with hardened local policies never trust
+	// ScriptID alone; they require ScriptSignature to verify against a pinned
+	// operator public key.
+	ScriptID string `json:"script_id,omitempty"`
+	// ScriptSignature is an offline Ed25519 signature over the library
+	// script's canonical payload ("rmm-script-ed25519-v1 <base64>").
+	ScriptSignature string `json:"script_signature,omitempty"`
+	// ScriptParamDefs and ScriptVarNames carry the signed script's declared
+	// parameter schemas and variable names so the endpoint reconstructs the
+	// exact signed payload and verifies runtime Params and Vars locally.
+	ScriptParamDefs []ScriptParamDef `json:"script_param_defs,omitempty"`
+	ScriptVarNames  []string         `json:"script_var_names,omitempty"`
+}
+
+// Execution modes, as they travel (models.ExecSandboxed and models.ExecElevated
+// on the server).
+const (
+	ExecSandboxed = "sandboxed"
+	ExecElevated  = "elevated"
+
+	// SandboxNetworkNone requests an isolated network namespace (no outbound
+	// network) for a sandboxed script on Linux.
+	SandboxNetworkNone = "none"
+)
+
+// ResolveExecutionMode is the mode a script runs in for a mode the server
+// sent: none means elevated (a server that predates the field), and anything
+// that is not one of the two is an error, so a mode this agent does not
+// understand never runs as another.
+func ResolveExecutionMode(mode string) (string, bool) {
+	switch mode {
+	case "":
+		return ExecElevated, true
+	case ExecSandboxed, ExecElevated:
+		return mode, true
+	default:
+		return "", false
+	}
 }
 
 // JobCancelMsg asks the agent to kill a running job's process.
@@ -319,6 +371,9 @@ type RunCheckMsg struct {
 	Type        string          `json:"type"`
 	Config      json.RawMessage `json:"config"`
 	TimeoutSec  int             `json:"timeout_sec,omitempty"`
+	// ExecutionMode is the privilege tier a script check runs in, as on JobMsg.
+	// The other check types run built-in code and ignore it.
+	ExecutionMode string `json:"execution_mode,omitempty"`
 }
 
 // CheckResultMsg is the raw outcome of a check on the endpoint.

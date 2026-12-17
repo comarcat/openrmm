@@ -82,8 +82,8 @@ func TestProposeBulkScriptRunsTheSavedScriptByIdOnEveryDevice(t *testing.T) {
 // could not run the script; the answer names the devices.
 func TestProposeBulkScriptRefusesWhatOneDeviceCouldNotRun(t *testing.T) {
 	ctx := context.Background()
-	withVars := &models.Script{ID: "s-vars", Shell: "sh", Body: `echo "$CUSTOMER_KEY"`, Variables: []string{"CUSTOMER_KEY"}}
-	withParams := &models.Script{ID: "s-params", Shell: "sh", Body: "echo", Params: []models.ScriptParam{{Name: "site", Kind: "enum", Values: []string{"hq"}}}}
+	withVars := &models.Script{ID: "s-vars", Shell: "sh", Body: `echo "$CUSTOMER_KEY"`, Variables: []string{"CUSTOMER_KEY"}, ExecutionMode: models.ExecElevated}
+	withParams := &models.Script{ID: "s-params", Shell: "sh", Body: "echo", Params: []models.ScriptParam{{Name: "site", Kind: "enum", Values: []string{"hq"}}}, ExecutionMode: models.ExecElevated}
 
 	for _, tc := range []struct {
 		name   string
@@ -144,5 +144,44 @@ func TestProposeBulkScriptListsAtMostTenDevices(t *testing.T) {
 	_, err := svc.ProposeBulkScript(context.Background(), ids, sc, nil, "d", "admin")
 	if err == nil || !errors.Is(err, ErrFleetCannotRun) || !strings.Contains(err.Error(), "and 3 more") || strings.Contains(err.Error(), "host-dm") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// A saved sandboxed script deployed to devices of which one runs an agent that
+// predates execution_mode is not refused and does not fail on that device: the
+// batch is created whole, the up-to-date device runs on approval, and the
+// outdated one is held, never sent, until it is updated.
+func TestProposeBulkScriptHoldsSandboxedRunsOnOutdatedAgents(t *testing.T) {
+	ctx := context.Background()
+	svc, fs, sender := variableService()
+	fs.agents["a2"] = true
+	fs.versions["a2"] = "0.14.2"
+	sc := &models.Script{ID: "script-sb", Name: "Disk report", Shell: "sh", Body: "df -h", ExecutionMode: models.ExecSandboxed}
+
+	batches, err := svc.ProposeBulkScript(ctx, []string{"a1", "a2"}, sc, nil, "library: Disk report", "admin")
+	if err != nil {
+		t.Fatalf("an outdated device must not refuse the deployment: %v", err)
+	}
+	if len(fs.jobs) != 2 {
+		t.Fatalf("%d jobs created, want one per device", len(fs.jobs))
+	}
+	for _, b := range batches {
+		if _, err := svc.ApproveBatch(ctx, b.BatchID, "approver"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sentTo := map[string]string{}
+	for _, j := range fs.jobs {
+		sentTo[j.AgentID] = j.Status
+	}
+	if sentTo["a1"] != models.JobSent || sentTo["a2"] != models.JobPending || len(sender.frames) != 1 {
+		t.Fatalf("after approval: a1=%q a2=%q frames=%d, want a1 sent, a2 held pending, one frame", sentTo["a1"], sentTo["a2"], len(sender.frames))
+	}
+
+	// Control: the held run is sent once the device is updated.
+	fs.versions["a2"] = models.MinAgentVersionExecutionMode
+	svc.DispatchPending(ctx, "a2")
+	if len(sender.frames) != 2 {
+		t.Fatalf("%d frames after the update, want 2", len(sender.frames))
 	}
 }

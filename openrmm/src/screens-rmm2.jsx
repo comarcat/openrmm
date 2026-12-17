@@ -56,8 +56,11 @@ function ScriptsScreen() {
             <div className="text-[12px] text-muted mt-1 line-clamp-2 leading-snug">{s.description}</div>
             {(s.variables || []).length > 0 && <div className="text-[11px] text-brandhi mt-1">{t('vars.variables')}</div>}
             {s.pending && <div className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-warn/10 border border-warn/30 text-warn px-1.5 py-0.5 text-[10.5px] font-semibold"><Icon name="sparkle" size={10} />{t('proposal.awaiting')}</div>}
-            <div className="text-[11px] text-faint mt-2.5 flex items-center gap-1.5"><Icon name="grid" size={11} />{s.category}
-              {s.ai_released && <span className="ml-auto inline-flex items-center gap-1 rounded-md bg-brandsoft border border-brand/25 text-brandhi px-1.5 py-0.5 text-[10px] font-semibold"><Icon name="sparkle" size={10} />{t('script.aiReleasedBadge')}</span>}
+            <div className="text-[11px] text-faint mt-2.5 flex items-center gap-1.5 flex-wrap"><Icon name="grid" size={11} />{s.category}
+              <span className="ml-auto inline-flex items-center gap-1">
+                {s.signed && <span className="inline-flex items-center gap-1 rounded-md bg-oksoft border border-ok/25 text-ok px-1.5 py-0.5 text-[10px] font-semibold"><Icon name="shield" size={10} />{t('script.signedBadge')}</span>}
+                {s.ai_released && <span className="inline-flex items-center gap-1 rounded-md bg-brandsoft border border-brand/25 text-brandhi px-1.5 py-0.5 text-[10px] font-semibold"><Icon name="sparkle" size={10} />{t('script.aiReleasedBadge')}</span>}
+              </span>
             </div>
           </button>
         ))}
@@ -309,6 +312,9 @@ function ScriptEditor({ script, onClose, categories = [] }) {
   const [body, setBody] = useState(script?.body || '');
   const [params, setParams] = useState(script?.params || []);
   const [variables, setVariables] = useState(script?.variables || []);
+  // A new script is sandboxed; running with full rights is chosen here, with
+  // the choice in front of the person saving it.
+  const [execMode, setExecMode] = useState(script?.execution_mode === 'elevated' ? 'elevated' : 'sandboxed');
   const variablesQ = useQuery(['script-variables'], () => api.listScriptVariables(), { invalidateOn: ['scripts'] });
   const [varSearch, setVarSearch] = useState('');
   const availableVars = variablesQ.data?.variables || [];
@@ -320,7 +326,7 @@ function ScriptEditor({ script, onClose, categories = [] }) {
   const varsLocked = readOnly || shell === 'cmd' || !can('scripts.variables');
   // What the release is bound to: an edit here withdraws it on save, so the
   // drawer says so before the operator saves rather than after.
-  const contentChanged = !!script && (shell !== script.shell || body !== script.body || JSON.stringify(params) !== JSON.stringify(script.params || []) || JSON.stringify(variables) !== JSON.stringify(script.variables || []));
+  const contentChanged = !!script && (shell !== script.shell || body !== script.body || JSON.stringify(params) !== JSON.stringify(script.params || []) || JSON.stringify(variables) !== JSON.stringify(script.variables || []) || execMode !== (script.execution_mode === 'elevated' ? 'elevated' : 'sandboxed'));
   // A run is of the SAVED script: by id when it has variables or parameters
   // (the server reads them from what is stored), as its stored text otherwise.
   // With unsaved changes, what would run is not what the editor shows — a
@@ -329,7 +335,7 @@ function ScriptEditor({ script, onClose, categories = [] }) {
 
   const save = async () => {
     setBusy(true);
-    try { const b = { name, description: desc, category, shell, body, params, variables }; if (script) await api.updateScript(script.id, b); else await api.createScript(b); toast.success(script ? t('script.saved') : t('script.created')); onClose(); }
+    try { const b = { name, description: desc, category, shell, body, params, variables, execution_mode: execMode }; if (script) await api.updateScript(script.id, b); else await api.createScript(b); toast.success(script ? t('script.saved') : t('script.created')); onClose(); }
     catch (e) { toast.error(t('common.failed'), e.message); } finally { setBusy(false); }
   };
   const del = async () => { await api.deleteScript(script.id); toast.info(t('script.deleted')); onClose(); };
@@ -369,6 +375,7 @@ function ScriptEditor({ script, onClose, categories = [] }) {
         </div>
         <Field label={t('common.description')}><Input value={desc} onChange={(e) => setDesc(e.target.value)} disabled={readOnly} /></Field>
         <Field label={t('deploy.shell')} className="w-44"><Select value={shell} onChange={(e) => setShell(e.target.value)} disabled={readOnly}><option value="bash">bash</option><option value="sh">sh</option><option value="powershell">powershell</option><option value="cmd">cmd</option><option value="python">python</option></Select></Field>
+        <ExecutionModeField value={execMode} onChange={setExecMode} disabled={readOnly} className="w-full max-w-sm" />
         <Field label={t('script.body')}>{readOnly ? <CodeBlock code={body} shell={shell} maxHeight={420} /> : <CodeEditor value={body} onChange={setBody} shell={shell} minHeight={300} />}</Field>
         <ScriptParamsEditor params={params} onChange={setParams} shell={shell} readOnly={readOnly} />
         <div className="rounded-xl border border-line p-3 space-y-2">
@@ -388,6 +395,7 @@ function ScriptEditor({ script, onClose, categories = [] }) {
           {variables.filter((name) => !(variablesQ.data?.variables || []).some((v) => v.name === name)).map((name) => <div key={name} className="text-warn">{name}<Button size="sm" disabled={readOnly || shell === 'cmd' || !can('scripts.variables')} onClick={() => setVariables(variables.filter((value) => value !== name))}>{t('action.remove')}</Button></div>)}
         </div>
         {pending && <div role="note" className="rounded-xl border border-warn/30 bg-warn/10 p-3 text-[12px] text-warn">{t('script.pendingHint', { who: script.proposed_by })}</div>}
+        {script && !pending && <ScriptSignaturePanel script={script} contentChanged={contentChanged} />}
         {script && !pending && <AIReleasePanel script={script} contentChanged={contentChanged} />}
       </div>
       {!readOnly && (
@@ -396,12 +404,14 @@ function ScriptEditor({ script, onClose, categories = [] }) {
           <div className="flex gap-2"><Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" loading={busy} onClick={save} disabled={!name || !body || (shell === 'cmd' && variables.length > 0)}>{script ? t('script.save') : t('script.create')}</Button></div>
         </div>
       )}
-      {runOpen && <RunOnDevice script={{ id: script.id, name: script.name, shell: script.shell, body: script.body, params: script.params || [], variables: script.variables || [] }} devMap={devMap} onClose={() => setRunOpen(false)} onDone={onClose} />}
+      {runOpen && <RunOnDevice script={{ id: script.id, name: script.name, shell: script.shell, body: script.body, params: script.params || [], variables: script.variables || [], execution_mode: script.execution_mode, signed: !!script.signed }} devMap={devMap} onClose={() => setRunOpen(false)} onDone={onClose} />}
       <ReviewModal open={reviewing} onClose={() => setReviewing(false)} busy={approving} onConfirm={approve}
         title={script && t('review.scriptTitle', { name: script.name })} intro={t('review.scriptIntro')} confirmLabel={t('proposal.approve')}>
         {script && (
           <div className="space-y-2">
+            <ExecutionModeNotice mode={script.execution_mode} />
             {script.proposed_by && <ReviewRow label={t('review.proposedByLabel')}>{script.proposed_by}</ReviewRow>}
+            <ReviewRow label={t('execmode.label')}><ExecutionModeBadge mode={script.execution_mode} /></ReviewRow>
             {script.description && <ReviewRow label={t('common.description')}>{script.description}</ReviewRow>}
             <ReviewRow label={t('review.variables')}>{(script.variables || []).length ? script.variables.join(', ') : '—'}</ReviewRow>
             <CodeBlock code={script.body || ''} shell={script.shell} maxHeight={320} label={script.shell} />
@@ -426,10 +436,10 @@ function RunOnDevice({ script, devMap, onClose, onDone }) {
     try {
       // The default limit is left out, as before limits could be set.
       const timeout = Number(timeoutSec) !== 600 ? { timeout_sec: Number(timeoutSec) } : {};
-      // With declared parameters the stored script runs, by id, with the values
-      // as data; the server checks them against the declaration.
-      if (declared.length > 0 || (script.variables || []).length > 0) await (timeout.timeout_sec ? api.runLibraryScript(dev, script.id, values, timeout) : api.runLibraryScript(dev, script.id, values));
-      else await api.runScript(dev, { shell: script.shell, script: script.body, description: t('script.runDesc', { name: script.name }), name: script.name, ...timeout });
+      // With declared parameters, variables, or an offline Ed25519 signature,
+      // the stored script runs by id so the server attaches them cleanly.
+      if (declared.length > 0 || (script.variables || []).length > 0 || script.signed) await (timeout.timeout_sec ? api.runLibraryScript(dev, script.id, values, timeout) : api.runLibraryScript(dev, script.id, values));
+      else await api.runScript(dev, { shell: script.shell, script: script.body, description: t('script.runDesc', { name: script.name }), name: script.name, execution_mode: script.execution_mode === 'elevated' ? 'elevated' : 'sandboxed', ...timeout });
       toast.success(t('run.created'), t('script.queuedOn', { host: devMap[dev].hostname })); onClose(); onDone();
     }
     catch (e) { toast.error(t('common.failed'), e.message); } finally { setBusy(false); }
@@ -448,6 +458,7 @@ function RunOnDevice({ script, devMap, onClose, onDone }) {
           </Field>
         ))}
         <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} className="mt-3" />
+        <div className="mt-3 space-y-2"><ExecutionModeBadge mode={script.execution_mode} /><ExecutionModeNotice mode={script.execution_mode} /></div>
         <div className="flex justify-end gap-2 mt-5"><Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" icon="plus" loading={busy} disabled={!dev || missing || !jobTimeoutValid(timeoutSec)} onClick={run}>{t('script.createJob')}</Button></div>
       </div>
     </Modal>
@@ -513,6 +524,108 @@ function ScriptParamsEditor({ params, onChange, shell, readOnly }) {
   );
 }
 
+// Offline Ed25519 script signature (RFC #349 Phase 3). Operators download or
+// copy the canonical JSON payload, sign it offline with `rmm-sign -sign-script`
+// using their organization's private key, and attach the signature here. Any
+// edit to shell, body, params, variables or execution_mode revokes it.
+function ScriptSignaturePanel({ script, contentChanged }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const [current, setCurrent] = useState(script);
+  const [payloadOpen, setPayloadOpen] = useState(false);
+  const [payloadInfo, setPayloadInfo] = useState(null);
+  const [loadingPayload, setLoadingPayload] = useState(false);
+  const [sigInput, setSigInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const canManage = can('scripts.manage');
+  const signed = !!current.signed;
+  if (!signed && !canManage) return null;
+
+  const togglePayload = async () => {
+    if (payloadOpen) { setPayloadOpen(false); return; }
+    setLoadingPayload(true);
+    try {
+      const info = await api.getScriptSigningPayload(current.id);
+      setPayloadInfo(info);
+      setPayloadOpen(true);
+    } catch (e) { toast.error(t('script.signPayloadFailed'), e.message); }
+    finally { setLoadingPayload(false); }
+  };
+
+  const attach = async () => {
+    setBusy(true);
+    try {
+      // Bound to script.content_hash (the visibly reviewed version), never a
+      // refreshed hash from another tab.
+      const out = await api.setScriptSignature(current.id, sigInput.trim(), script.content_hash);
+      setCurrent(out);
+      setSigInput('');
+      setPayloadOpen(false);
+      toast.success(t('script.signAttached'));
+    } catch (e) { toast.error(t('script.signAttachFailed'), e.message); }
+    finally { setBusy(false); }
+  };
+
+  const remove = async () => {
+    setBusy(true);
+    try {
+      const out = await api.clearScriptSignature(current.id);
+      setCurrent(out);
+      toast.success(t('script.signRemoved'));
+    } catch (e) { toast.error(t('script.signRemoveFailed'), e.message); }
+    finally { setBusy(false); }
+  };
+
+  const downloadPayload = () => {
+    if (!payloadInfo) return;
+    const safeName = (current.name || current.id || 'script').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'script'; // i18n-ignore: filename slug
+    downloadText(safeName + '-signing-payload.json', JSON.stringify(payloadInfo.payload, null, 2) + '\n', 'application/json'); // i18n-ignore: filename suffix
+  };
+
+  const signCmd = 'rmm-sign -sign-script payload.json'; // i18n-ignore: CLI command
+
+  return (
+    <div data-testid="script-signature-panel" className={cx('rounded-xl border p-3 space-y-2.5', signed ? 'border-ok/25 bg-oksoft/30' : 'border-line')}>
+      <div className="flex items-start gap-3">
+        <div className={cx('h-8 w-8 rounded-lg border flex items-center justify-center shrink-0', signed ? 'bg-oksoft border-ok/25 text-ok' : 'bg-raised border-line text-muted')}><Icon name="shield" size={15} /></div>
+        <div className="flex-1 min-w-0">
+          <div className="text-[12.5px] font-semibold text-ink">{signed ? t('script.signedTitle') : t('script.signTitle')}</div>
+          <div className="text-[11.5px] text-muted mt-0.5 leading-relaxed">
+            {signed
+              ? t('script.signedBy', { who: current.signed_by || '?', when: current.signed_at ? timeAgo(current.signed_at) : '', hash: (current.signed_hash || '').slice(0, 12) })
+              : t('script.signHelp')}
+          </div>
+          {contentChanged && signed && <div className="text-[11.5px] text-warn mt-1.5 flex items-center gap-1.5"><Icon name="alert" size={12} />{t('script.signEditRevokes')}</div>}
+          {contentChanged && !signed && canManage && <div className="text-[11.5px] text-faint mt-1.5">{t('script.signSaveFirst')}</div>}
+        </div>
+        {canManage && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button size="sm" variant="secondary" loading={loadingPayload} disabled={contentChanged} onClick={togglePayload}>{payloadOpen ? t('script.signHidePayload') : t('script.signPrepare')}</Button>
+            {signed && <Button size="sm" variant="ghost" loading={busy} onClick={remove}>{t('script.signRemove')}</Button>}
+          </div>
+        )}
+      </div>
+      {canManage && payloadOpen && payloadInfo && (
+        <div className="rounded-lg border border-line bg-card p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[11.5px] font-semibold text-ink">{t('script.signPayloadLabel')}</span>
+            <div className="flex items-center gap-1.5">
+              <CopyButton value={payloadInfo.canonical_json} />
+              <Button size="sm" variant="ghost" icon="download" onClick={downloadPayload}>{t('script.signDownload')}</Button>
+            </div>
+          </div>
+          <pre className="rounded-lg bg-app border border-line p-2 text-[11px] mono text-ink overflow-x-auto max-h-36 whitespace-pre-wrap break-all">{payloadInfo.canonical_json}</pre>
+          <div className="text-[11.5px] text-muted">{t('script.signCommandHint', { cmd: signCmd })}</div>
+          <div className="flex items-center gap-2">
+            <Input data-testid="script-signature-input" aria-label={t('script.signInputLabel')} className="mono h-8 flex-1" value={sigInput} disabled={contentChanged || busy} onChange={(e) => setSigInput(e.target.value)} placeholder="rmm-script-ed25519-v1 ..." />{/* i18n-ignore: signature wire format prefix */}
+            <Button size="sm" variant="primary" loading={busy} disabled={contentChanged || !sigInput.trim()} onClick={attach}>{t('script.signSave')}</Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Releasing a script for the AI (docs/23-ai-autonomy.md). Only for those who
 // hold both scripts.manage and ai.autonomy.manage; everyone else sees whether
 // it is released. The server decides what can be released, whatever is asked.
@@ -544,6 +657,7 @@ function AIReleasePanel({ script, contentChanged }) {
               ? t('script.aiReleasedBy', { who: current.ai_released_by || '?', when: current.ai_released_at ? timeAgo(current.ai_released_at) : '', hash: (current.ai_released_hash || '').slice(0, 12) })
               : t('script.aiReleaseHelp')}
           </div>
+          {current.execution_mode === 'elevated' && <div className="text-[11.5px] text-warn mt-1.5 flex items-center gap-1.5"><Icon name="shield" size={12} />{t('execmode.aiReleaseElevated')}</div>}
           {contentChanged && released && <div className="text-[11.5px] text-warn mt-1.5 flex items-center gap-1.5"><Icon name="alert" size={12} />{t('script.aiEditWithdraws')}</div>}
           {contentChanged && !released && canRelease && <div className="text-[11.5px] text-faint mt-1.5">{t('script.aiSaveFirst')}</div>}
         </div>
@@ -665,12 +779,16 @@ function PolicyActivation({ policy, scopeName, onClose, onActivated }) {
   const state = (row) => (awaitingReview(row) ? t('pol.reviewWillApprove') : row.enabled ? t('pol.reviewOn') : t('pol.reviewStaysOff'));
   const tasks = review?.tasks || [], checks = review?.checks || [], cfTasks = review?.check_failure_tasks || [], scopes = review?.assignments || [];
   const reviewCheckNames = {}; checks.forEach((c) => reviewCheckNames[c.id] = c.name);
+  // Items that will run with full rights, counted so the confirmation says
+  // so once at the top, not only inside each row.
+  const elevatedCount = [...tasks, ...cfTasks].filter((x) => x.execution_mode === 'elevated').length + checks.filter((c) => c.type === 'script' && c.execution_mode === 'elevated').length;
   return (
     <ReviewModal open onClose={onClose} busy={busy} error={error} confirmDisabled={!review || !review.fingerprint}
       title={t('pol.activateTitle', { name: policy.name })} intro={t('pol.activateIntro')} confirmLabel={t('pol.activate')}
       onConfirm={activate}>
       {!review ? <Skeleton className="h-24 w-full" /> : (
         <>
+          {elevatedCount > 0 && <ExecutionModeNotice mode="elevated" text={t('execmode.policyElevated', { n: elevatedCount })} className="mb-3" />}
           <ReviewSection title={t('pol.reviewScopes')}>
             {scopes.length
               ? <ul className="space-y-1">{scopes.map((a) => <li key={a.id} className="text-[12.5px] text-ink flex flex-wrap items-center gap-1.5"><span className="text-faint">{tEnum('pol.scope', a.scope_type)}</span> · {scopeName(a) || a.scope_id}<TargetChips os={a.os} role={a.role} /></li>)}</ul>

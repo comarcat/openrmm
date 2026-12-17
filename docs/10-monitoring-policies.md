@@ -190,6 +190,17 @@ both scheduled runs and manual **Run now** runs. Older agents ignore the new
 wire field and keep their 10-minute default; updated agents enforce the task's
 timeout and report `[timed out after <duration>]` on `stderr` if exceeded.
 
+**Execution mode.** Every task and every script check has an `execution_mode`:
+`sandboxed` (the default for anything new) or `elevated`
+([26](26-script-privilege-separation.md)). A sandboxed task runs in an
+unprivileged, resource-limited worker; an elevated one runs with the agent's own
+rights and is highlighted wherever it is reviewed or approved. A task that runs a
+library script uses the less privileged of the task's mode and the script's.
+Tasks and checks that existed before agent 0.15.0 stay `elevated` until someone
+changes them. On a device whose agent is older than 0.15.0 a sandboxed task run
+waits (it is not failed) and a sandboxed script check shows `unknown` with a
+message to update the agent.
+
 **One run at a time per device.** The scheduler does not start a task on a
 device while its previous run there may still be going: an unfinished run
 queued or sent less than its timeout (at least the 10 minutes an older agent

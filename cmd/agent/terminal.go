@@ -78,6 +78,12 @@ func (a *agent) startTerminalSession(rs protocol.RemoteStartMsg) {
 		conn = e2eConn
 	}
 
+	if err := a.effectiveLocalPolicy().allowTerminal(); err != nil {
+		log.Printf("terminal: session %s refused: %v", rs.SessionID, err)
+		writeTermText(conn, map[string]any{"t": "error", "msg": err.Error()})
+		return
+	}
+
 	term, err := startShell()
 	if err != nil {
 		log.Printf("terminal: start shell: %v", err)

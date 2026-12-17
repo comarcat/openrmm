@@ -11,7 +11,7 @@ const rmm2 = await readFile(new URL('../src/screens-rmm2.jsx', import.meta.url),
 const rmm = await readFile(new URL('../src/screens-rmm.jsx', import.meta.url), 'utf8');
 const patches = await readFile(new URL('../src/screens-patches.jsx', import.meta.url), 'utf8');
 const slice = (src, from, to) => src.slice(src.indexOf(from), src.indexOf(to));
-const COMPONENTS = ['Card', 'Modal', 'Drawer', 'Field', 'Input', 'Button', 'Select', 'Toggle', 'ConfirmDialog', 'Icon', 'CodeBlock', 'Skeleton',
+const COMPONENTS = ['ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice', 'Card', 'Modal', 'Drawer', 'Field', 'Input', 'Button', 'Select', 'Toggle', 'ConfirmDialog', 'Icon', 'CodeBlock', 'Skeleton',
   'EmptyState', 'Page', 'PageHeader', 'OsIcon', 'TaskEditor', 'ReviewModal', 'ReviewSection', 'ReviewRow', 'TaskReview', 'CheckReview', 'ProposalBadge',
   'TargetChips', 'TargetSelects', 'AppliesTo', 'EditProposalsPanel', 'ListPager'];
 

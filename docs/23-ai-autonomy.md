@@ -95,6 +95,12 @@ released until a person approves it.
   release in the same database statement; renaming, recategorising or
   re-describing a script keeps it. A release whose hash no longer matches never
   runs.
+- **The release covers the execution mode.** A script released while
+  `sandboxed` is bound to that mode: switching it to `elevated` (or back)
+  withdraws the release like any other edit, and an autonomous run carries the
+  mode the script was released with. Releasing an `elevated` script lets the AI
+  run it with full administrator rights without asking each time, so the panel
+  warns about it first ([26](26-script-privilege-separation.md)).
 - **A release can be withdrawn** at any time from the same panel.
 - **The server's rules apply whatever an administrator marks.** A script that
   falls in any of these categories can never be released, and the refusal names
@@ -215,6 +221,19 @@ diagnostic report.
 | `POST /api/scripts`, `PUT /api/scripts/{id}` | Accept `params` (the declared parameters). An edit to shell, body or parameters withdraws a release. |
 | `POST /api/devices/{id}/run-script` `{"script_id", "params"}` | Run a library script with values for its declared parameters. Always waits for approval. |
 | `GET /api/config` / `PUT /api/config` | `ai.autonomy_paused`. |
+
+## Execution mode
+
+Everything the AI proposes defaults to `execution_mode: sandboxed`, and a
+proposal may name `elevated` only through an explicit argument that the approver
+sees highlighted. Edit proposals (`propose_script_edit`, `propose_task_edit`,
+`propose_check_edit`) can only **lower** the mode; raising a script to `elevated`
+is an action only a person takes in the console. The high-level actions (install
+or uninstall software, restart a service, install a printer, flush DNS, reboot)
+are `elevated` by nature and are labelled so. An autonomous run of a `sandboxed`
+script on an agent older than 0.15.0 is refused with a message to update the
+agent, because it runs now or never and cannot wait for the update. See
+[26](26-script-privilege-separation.md).
 
 ## Not included yet
 

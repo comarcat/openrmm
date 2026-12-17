@@ -99,12 +99,16 @@ func checkAuditFields(before, after *models.Check) []auditField {
 		{"cooldown_sec", before.CooldownSec, after.CooldownSec},
 		{"timeout_sec", before.TimeoutSec, after.TimeoutSec},
 		{"timeout_policy", before.TimeoutPolicy, after.TimeoutPolicy},
+		{"execution_mode", before.ExecutionMode, after.ExecutionMode},
 		{"enabled", before.Enabled, after.Enabled},
 	}
 }
 
 func checkAuditDetail(c *models.Check) map[string]any {
 	detail := map[string]any{"name": c.Name, "type": c.Type, "interval_sec": c.IntervalSec, "enabled": c.Enabled}
+	if c.Type == models.CheckScript {
+		detail["execution_mode"] = c.ExecutionMode
+	}
 	targetsAudit(detail, c.Attachments)
 	return detail
 }
@@ -122,6 +126,7 @@ func taskAuditFields(before, after *models.Task) []auditField {
 		{"run_at_minutes", before.RunAtMinutes, after.RunAtMinutes},
 		{"timezone", before.Timezone, after.Timezone},
 		{"timeout_sec", before.TimeoutSec, after.TimeoutSec},
+		{"execution_mode", before.ExecutionMode, after.ExecutionMode},
 		{"enabled", before.Enabled, after.Enabled},
 		{"trigger_check_ids", before.TriggerCheckIDs, after.TriggerCheckIDs},
 		{"trigger_on_warning", before.TriggerOnWarning, after.TriggerOnWarning},
@@ -133,7 +138,7 @@ func taskAuditFields(before, after *models.Task) []auditField {
 func taskAuditDetail(t *models.Task) map[string]any {
 	detail := map[string]any{
 		"name": t.Name, "shell": t.Shell, "schedule_kind": t.ScheduleKind,
-		"timeout_sec": t.TimeoutSec, "enabled": t.Enabled,
+		"timeout_sec": t.TimeoutSec, "execution_mode": t.ExecutionMode, "enabled": t.Enabled,
 	}
 	if t.ScriptID != nil {
 		detail["script_id"] = *t.ScriptID
@@ -156,9 +161,10 @@ func scriptAuditFields(before, after *models.Script) []auditField {
 		{"default_args", before.DefaultArgs, after.DefaultArgs},
 		{"params", before.Params, after.Params},
 		{"variables", before.Variables, after.Variables},
+		{"execution_mode", before.ExecutionMode, after.ExecutionMode},
 	}
 }
 
 func scriptAuditDetail(sc *models.Script) map[string]any {
-	return map[string]any{"name": sc.Name, "shell": sc.Shell, "category": sc.Category, "variables": len(sc.Variables)}
+	return map[string]any{"name": sc.Name, "shell": sc.Shell, "category": sc.Category, "variables": len(sc.Variables), "execution_mode": sc.ExecutionMode}
 }

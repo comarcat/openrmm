@@ -53,7 +53,7 @@ func TestJobTimeoutFlowsThroughServiceAndDispatch(t *testing.T) {
 	svc := New(fs, fh)
 
 	// 1. Default Propose uses 600s.
-	jDef, err := svc.Propose(ctx, "a1", "bash", "echo 1", "default", "admin", false)
+	jDef, err := svc.Propose(ctx, "a1", "bash", "echo 1", "default", "admin", false, "")
 	if err != nil {
 		t.Fatalf("default Propose: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestJobTimeoutFlowsThroughServiceAndDispatch(t *testing.T) {
 	}
 
 	// 2. Custom Propose persists and dispatches custom timeout after approval.
-	jCustom, err := svc.Propose(ctx, "a1", "bash", "backup.sh", "backup", "ai:u1", true, 7200)
+	jCustom, err := svc.Propose(ctx, "a1", "bash", "backup.sh", "backup", "ai:u1", true, "", 7200)
 	if err != nil {
 		t.Fatalf("custom Propose: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestJobTimeoutFlowsThroughServiceAndDispatch(t *testing.T) {
 
 	// 3. RunAutomatedWithTimeout forwards the task's timeout onto the job and wire frame.
 	tid := "task-1"
-	jTask, err := svc.RunAutomatedWithTimeout(ctx, "a2", "bash", "pg_dump", "task: Nightly backup", &tid, 14400)
+	jTask, err := svc.RunAutomatedWithTimeout(ctx, "a2", "bash", "pg_dump", "task: Nightly backup", &tid, 14400, "")
 	if err != nil {
 		t.Fatalf("RunAutomatedWithTimeout: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestJobTimeoutFlowsThroughServiceAndDispatch(t *testing.T) {
 	}
 
 	// 4. ProposeBulk carries custom timeout to every job in the batch.
-	batches, err := svc.ProposeBulk(ctx, []string{"a1", "a2"}, "bash", "sync.sh", "bulk backup", "admin", 3600)
+	batches, err := svc.ProposeBulk(ctx, []string{"a1", "a2"}, "bash", "sync.sh", "bulk backup", "admin", "", 3600)
 	if err != nil {
 		t.Fatalf("ProposeBulk: %v", err)
 	}
@@ -112,13 +112,13 @@ func TestJobTimeoutFlowsThroughServiceAndDispatch(t *testing.T) {
 
 	// 5. Out-of-range timeouts are rejected across entry points.
 	for _, bad := range []int{-5, 4, 86401} {
-		if _, err := svc.Propose(ctx, "a1", "bash", "echo", "bad", "admin", true, bad); err == nil {
+		if _, err := svc.Propose(ctx, "a1", "bash", "echo", "bad", "admin", true, "", bad); err == nil {
 			t.Errorf("Propose(timeout=%d) expected error", bad)
 		}
-		if _, err := svc.RunAutomatedWithTimeout(ctx, "a1", "bash", "echo", "bad", nil, bad); err == nil {
+		if _, err := svc.RunAutomatedWithTimeout(ctx, "a1", "bash", "echo", "bad", nil, bad, ""); err == nil {
 			t.Errorf("RunAutomatedWithTimeout(timeout=%d) expected error", bad)
 		}
-		if _, err := svc.ProposeBulk(ctx, []string{"a1"}, "bash", "echo", "bad", "admin", bad); err == nil {
+		if _, err := svc.ProposeBulk(ctx, []string{"a1"}, "bash", "echo", "bad", "admin", "", bad); err == nil {
 			t.Errorf("ProposeBulk(timeout=%d) expected error", bad)
 		}
 	}

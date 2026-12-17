@@ -42,7 +42,7 @@ func proposeCheckFailureTask(ctx context.Context, tc ToolContext, agentID, polic
 		out = saved
 		tc.auditProposal(ctx, tx, "task.propose", saved.ID, map[string]any{
 			"name": saved.Name, "shell": saved.Shell, "schedule_kind": saved.ScheduleKind,
-			"timeout_sec": saved.TimeoutSec, "trigger_checks": len(saved.TriggerCheckIDs),
+			"timeout_sec": saved.TimeoutSec, "execution_mode": saved.ExecutionMode, "trigger_checks": len(saved.TriggerCheckIDs),
 		})
 		return nil
 	})

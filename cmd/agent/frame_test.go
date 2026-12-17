@@ -72,7 +72,7 @@ func TestHandleFrameCancelsARunningJob(t *testing.T) {
 	a := newDedupeAgent(t, filepath.Join(t.TempDir(), "state.json"))
 	started := make(chan struct{})
 	previous := runJobScript
-	runJobScript = func(ctx context.Context, shell, script string) (int, string, string) {
+	runJobScript = func(ctx context.Context, _ scriptSpec) (int, string, string) {
 		close(started)
 		<-ctx.Done()
 		return 0, "partial", ""

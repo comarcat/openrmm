@@ -184,7 +184,7 @@ func newSvc() (*Service, *fakeStore, *fakeSender) {
 
 func TestProposeRequiresApprovalNeverDispatches(t *testing.T) {
 	svc, fs, fk := newSvc()
-	j, err := svc.Propose(context.Background(), "a1", "bash", "echo hi", "d", "ai:claude", true)
+	j, err := svc.Propose(context.Background(), "a1", "bash", "echo hi", "d", "ai:claude", true, "")
 	if err != nil {
 		t.Fatalf("Propose error: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestProposeRequiresApprovalNeverDispatches(t *testing.T) {
 
 func TestProposeUnapprovedDispatches(t *testing.T) {
 	svc, _, fk := newSvc()
-	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", false)
+	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", false, "")
 	if j.Status != models.JobSent {
 		t.Errorf("status = %q, want sent (online dispatch)", j.Status)
 	}
@@ -215,7 +215,7 @@ func TestProposeUnapprovedDispatches(t *testing.T) {
 
 func TestProposeUnknownAgent(t *testing.T) {
 	svc, _, _ := newSvc()
-	if _, err := svc.Propose(context.Background(), "ghost", "bash", "x", "d", "admin", true); err == nil {
+	if _, err := svc.Propose(context.Background(), "ghost", "bash", "x", "d", "admin", true, ""); err == nil {
 		t.Error("Propose for an unknown agent should error")
 	}
 }
@@ -224,7 +224,7 @@ func TestProposeRejectsUnknownShell(t *testing.T) {
 	svc, _, _ := newSvc()
 	// Deliberately an interpreter the agent has no execution path for. This used
 	// to be "python", which is now supported — see the capability tests below.
-	if _, err := svc.Propose(context.Background(), "a1", "ruby", "puts 1", "d", "admin", true); err == nil {
+	if _, err := svc.Propose(context.Background(), "a1", "ruby", "puts 1", "d", "admin", true, ""); err == nil {
 		t.Fatal("unsupported shell must be rejected")
 	}
 }
@@ -234,12 +234,12 @@ func TestProposeRejectsUnknownShell(t *testing.T) {
 // shell" only after the operator waited for a dispatched job to come back.
 func TestProposePythonRequiresACapableAgent(t *testing.T) {
 	svc, fs, _ := newSvc()
-	if _, err := svc.Propose(context.Background(), "a1", "python", "print(1)", "d", "admin", true); err != nil {
+	if _, err := svc.Propose(context.Background(), "a1", "python", "print(1)", "d", "admin", true, ""); err != nil {
 		t.Fatalf("a current agent should accept python: %v", err)
 	}
 
 	fs.versions["a1"] = "0.4.8" // one release short of MinAgentVersionPython
-	_, err := svc.Propose(context.Background(), "a1", "python", "print(1)", "d", "admin", true)
+	_, err := svc.Propose(context.Background(), "a1", "python", "print(1)", "d", "admin", true, "")
 	if err == nil {
 		t.Fatal("an outdated agent must be refused before the job exists")
 	}
@@ -252,15 +252,20 @@ func TestProposePythonRequiresACapableAgent(t *testing.T) {
 	// An agent that reports nothing is treated as too old: the version is
 	// self-reported, so "unknown" is not a reason to assume capability.
 	fs.versions["a1"] = ""
-	if _, err := svc.Propose(context.Background(), "a1", "python", "print(1)", "d", "admin", true); err == nil {
+	if _, err := svc.Propose(context.Background(), "a1", "python", "print(1)", "d", "admin", true, ""); err == nil {
 		t.Error("an agent with no reported version must not be assumed capable")
 	}
 
-	// Bash is unaffected: it has been executable since the first release, so
-	// gating it would refuse work that would in fact succeed.
+	// Elevated bash is unaffected: it has been executable since the first
+	// release, so gating it would refuse work that would in fact succeed.
+	// Sandboxed bash is not refused below 0.15.0: it is held, not sent, until
+	// the agent is updated (see the execution_mode tests).
 	fs.versions["a1"] = "0.1.0"
-	if _, err := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", true); err != nil {
-		t.Errorf("bash should not be version-gated: %v", err)
+	if _, err := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", true, models.ExecElevated); err != nil {
+		t.Errorf("elevated bash should not be version-gated: %v", err)
+	}
+	if _, err := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", true, models.ExecSandboxed); err != nil {
+		t.Errorf("sandboxed bash on an agent older than 0.15.0 is held, not refused: %v", err)
 	}
 }
 
@@ -272,7 +277,7 @@ func TestProposeBulkRefusesWhenAnyTargetIsOutdated(t *testing.T) {
 	fs.agents["a2"], fs.agents["a3"] = true, true
 	fs.versions["a2"] = "0.4.8"
 
-	_, err := svc.ProposeBulk(context.Background(), []string{"a1", "a2", "a3"}, "python", "print(1)", "d", "admin")
+	_, err := svc.ProposeBulk(context.Background(), []string{"a1", "a2", "a3"}, "python", "print(1)", "d", "admin", "")
 	if err == nil {
 		t.Fatal("a bulk deployment with an outdated target must be refused")
 	}
@@ -287,7 +292,7 @@ func TestProposeBulkRefusesWhenAnyTargetIsOutdated(t *testing.T) {
 	}
 
 	fs.versions["a2"] = currentAgentVersion
-	if _, err := svc.ProposeBulk(context.Background(), []string{"a1", "a2", "a3"}, "python", "print(1)", "d", "admin"); err != nil {
+	if _, err := svc.ProposeBulk(context.Background(), []string{"a1", "a2", "a3"}, "python", "print(1)", "d", "admin", ""); err != nil {
 		t.Fatalf("a capable fleet should be accepted: %v", err)
 	}
 	if len(fs.jobs) != 3 {
@@ -297,7 +302,7 @@ func TestProposeBulkRefusesWhenAnyTargetIsOutdated(t *testing.T) {
 
 func TestApproveDispatchesOnce(t *testing.T) {
 	svc, fs, fk := newSvc()
-	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "ai:claude", true)
+	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "ai:claude", true, "")
 	if fk.calls != 0 {
 		t.Fatal("precondition: proposal must not dispatch")
 	}
@@ -325,7 +330,7 @@ func TestApproveDispatchesOnce(t *testing.T) {
 
 func TestRejectStopsDispatch(t *testing.T) {
 	svc, fs, fk := newSvc()
-	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "ai:claude", true)
+	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "ai:claude", true, "")
 	got, err := svc.Reject(context.Background(), j.ID, "admin")
 	if err != nil || got.Status != models.JobRejected {
 		t.Fatalf("Reject = (%v, %v), want rejected", got.Status, err)
@@ -343,7 +348,7 @@ func TestRejectStopsDispatch(t *testing.T) {
 
 func TestCancelAwaitingRejects(t *testing.T) {
 	svc, _, fk := newSvc()
-	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "ai:claude", true)
+	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "ai:claude", true, "")
 	got, _ := svc.Cancel(context.Background(), j.ID, "admin")
 	if got.Status != models.JobRejected {
 		t.Errorf("cancel of awaiting job = %q, want rejected", got.Status)
@@ -356,7 +361,7 @@ func TestCancelAwaitingRejects(t *testing.T) {
 func TestCancelInFlightOfflineFails(t *testing.T) {
 	svc, _, fk := newSvc()
 	fk.online = false // agent offline: proposal-less pending job stays pending
-	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", false)
+	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", false, "")
 	if j.Status != models.JobPending {
 		t.Fatalf("precondition: offline job should be pending, got %q", j.Status)
 	}
@@ -368,7 +373,7 @@ func TestCancelInFlightOfflineFails(t *testing.T) {
 
 func TestRunAutomatedIsPreApproved(t *testing.T) {
 	svc, fs, fk := newSvc()
-	j, err := svc.RunAutomated(context.Background(), "a1", "bash", "echo", "task", nil)
+	j, err := svc.RunAutomated(context.Background(), "a1", "bash", "echo", "task", nil, "")
 	if err != nil {
 		t.Fatalf("RunAutomated error: %v", err)
 	}
@@ -392,7 +397,7 @@ func TestProposeBulkGroupsByClientAndApprovesIndependently(t *testing.T) {
 	fs.clientOf["a3"] = "client-b"
 
 	batches, err := svc.ProposeBulk(context.Background(), []string{"a1", "a2", "a3"},
-		"bash", "echo bulk", "bulk deploy", "admin")
+		"bash", "echo bulk", "bulk deploy", "admin", "")
 	if err != nil {
 		t.Fatalf("ProposeBulk error: %v", err)
 	}
@@ -448,7 +453,7 @@ func TestProposeBulkGroupsByClientAndApprovesIndependently(t *testing.T) {
 
 func TestOnResult(t *testing.T) {
 	svc, _, _ := newSvc()
-	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", false)
+	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", false, "")
 	if err := svc.OnResult(context.Background(), "a1", protocol.JobResultMsg{JobID: j.ID, Success: true, ExitCode: 0}); err != nil {
 		t.Fatalf("OnResult error: %v", err)
 	}
@@ -469,7 +474,7 @@ func TestOnResult(t *testing.T) {
 
 func TestOnResultFailure(t *testing.T) {
 	svc, _, _ := newSvc()
-	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", false)
+	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", false, "")
 	if err := svc.OnResult(context.Background(), "a1", protocol.JobResultMsg{JobID: j.ID, Success: false, ExitCode: 1}); err != nil {
 		t.Fatalf("OnResult error: %v", err)
 	}
@@ -482,7 +487,7 @@ func TestOnResultFailure(t *testing.T) {
 func TestOnResultRejectsAnotherAgentsJob(t *testing.T) {
 	svc, fs, _ := newSvc()
 	fs.agents["a2"] = true
-	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", false)
+	j, _ := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", false, "")
 	if err := svc.OnResult(context.Background(), "a2", protocol.JobResultMsg{JobID: j.ID, Success: true}); err == nil {
 		t.Fatal("result from another agent must be rejected")
 	}
@@ -500,19 +505,19 @@ func TestAuditRecordsTheShell(t *testing.T) {
 	ctx := context.Background()
 
 	svc, fs, _ := newSvc()
-	if _, err := svc.Propose(ctx, "a1", "python", "print(1)", "d", "admin", true); err != nil {
+	if _, err := svc.Propose(ctx, "a1", "python", "print(1)", "d", "admin", true, ""); err != nil {
 		t.Fatal(err)
 	}
 	assertAuditMentions(t, fs, "job.propose", "python")
 
 	svc, fs, _ = newSvc()
-	if _, err := svc.RunAutomated(ctx, "a1", "python", "print(1)", "d", nil); err != nil {
+	if _, err := svc.RunAutomated(ctx, "a1", "python", "print(1)", "d", nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	assertAuditMentions(t, fs, "job.automated", "python")
 
 	svc, fs, _ = newSvc()
-	if _, err := svc.ProposeBulk(ctx, []string{"a1"}, "python", "print(1)", "d", "admin"); err != nil {
+	if _, err := svc.ProposeBulk(ctx, []string{"a1"}, "python", "print(1)", "d", "admin", ""); err != nil {
 		t.Fatal(err)
 	}
 	assertAuditMentions(t, fs, "job.batch.propose", "python")
@@ -520,7 +525,7 @@ func TestAuditRecordsTheShell(t *testing.T) {
 	// And on the way back: a result records the shell it ran under, so "which
 	// devices have no Python" is answerable from the audit log alone.
 	svc, fs, _ = newSvc()
-	j, err := svc.Propose(ctx, "a1", "python", "print(1)", "d", "admin", false)
+	j, err := svc.Propose(ctx, "a1", "python", "print(1)", "d", "admin", false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
