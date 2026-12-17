@@ -2,21 +2,39 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/p1ngu/rmm/internal/models"
 )
 
+const (
+	// MaxPendingRemoteApprovalProposals bounds the open AI/MCP proposal queue
+	// to prevent flooding by an automated client.
+	MaxPendingRemoteApprovalProposals = 100
+	remoteApprovalProposalLockID      = int64(0x524d4d5f52415050) // "RMM_RAPP"
+)
+
+// ErrTooManyProposals is returned when the pending proposal queue is full.
+var ErrTooManyProposals = errors.New("too many pending remote approval proposals awaiting review")
+
 // SetRemoteApproval sets or clears the tri-state remote_approval_required
 // override on a client, site, department (device_group), or device (agent).
 // A nil value clears the override so the entity inherits from its parent.
+// On a client (top of the hierarchy), an explicit false is normalized to nil
+// (off/default); on site, department, and device, explicit false disables
+// approval even when an ancestor requires it.
 func (s *Store) SetRemoteApproval(ctx context.Context, scopeType, id string, required *bool) error {
 	var q string
 	switch scopeType {
 	case models.ScopeClient:
+		if required != nil && !*required {
+			required = nil
+		}
 		q = `UPDATE clients SET remote_approval_required=$2 WHERE id=$1`
 	case models.ScopeSite:
 		q = `UPDATE sites SET remote_approval_required=$2 WHERE id=$1`
@@ -35,6 +53,49 @@ func (s *Store) SetRemoteApproval(ctx context.Context, scopeType, id string, req
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetBulkAgentRemoteApproval atomically sets or clears remote_approval_required
+// on every listed agent. All-or-none: if any ID does not exist, nothing changes.
+func (s *Store) SetBulkAgentRemoteApproval(ctx context.Context, ids []string, required *bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	ct, err := tx.Exec(ctx, `UPDATE agents SET remote_approval_required=$2 WHERE id = ANY($1::uuid[])`, ids, required)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() != int64(len(ids)) {
+		return ErrNotFound
+	}
+	return tx.Commit(ctx)
+}
+
+// GetScopeRemoteApproval returns the raw tri-state remote_approval_required
+// setting stored on a client, site, or department.
+func (s *Store) GetScopeRemoteApproval(ctx context.Context, scopeType, id string) (*bool, error) {
+	var q string
+	switch scopeType {
+	case models.ScopeClient:
+		q = `SELECT remote_approval_required FROM clients WHERE id=$1`
+	case models.ScopeSite:
+		q = `SELECT remote_approval_required FROM sites WHERE id=$1`
+	case models.ScopeGroup:
+		q = `SELECT remote_approval_required FROM device_groups WHERE id=$1`
+	default:
+		return nil, fmt.Errorf("invalid remote approval scope: %s", scopeType)
+	}
+	var val *bool
+	err := s.pool.QueryRow(ctx, q, id).Scan(&val)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return val, err
 }
 
 // ResolveRemoteApproval resolves whether end-user approval is required for a
@@ -188,4 +249,144 @@ func (s *Store) WouldLowerRemoteApprovalOnDelete(ctx context.Context, scopeType,
 	var lowers bool
 	err := s.pool.QueryRow(ctx, q, scopeID).Scan(&lowers)
 	return lowers, err
+}
+
+const remoteApprovalProposalCols = `id, scope_type, target_id, agent_ids::text[], required, reason, status, proposed_by, decided_by, result, created_at, decided_at`
+
+func scanRemoteApprovalProposal(row pgx.Row) (*models.RemoteApprovalProposal, error) {
+	var p models.RemoteApprovalProposal
+	var result []byte
+	err := row.Scan(&p.ID, &p.ScopeType, &p.TargetID, &p.AgentIDs, &p.Required, &p.Reason, &p.Status,
+		&p.ProposedBy, &p.DecidedBy, &result, &p.CreatedAt, &p.DecidedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if p.AgentIDs == nil {
+		p.AgentIDs = []string{}
+	}
+	p.Result = json.RawMessage(result)
+	return &p, nil
+}
+
+// CreateRemoteApprovalProposal stores a human-reviewed proposal without altering
+// any client, site, department, or device policy. Enforces a hard cap on open
+// pending proposals inside a serialized transaction.
+func (s *Store) CreateRemoteApprovalProposal(ctx context.Context, p *models.RemoteApprovalProposal) (*models.RemoteApprovalProposal, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, remoteApprovalProposalLockID); err != nil {
+		return nil, err
+	}
+	var open int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM remote_approval_proposals WHERE status='awaiting_approval'`).Scan(&open); err != nil {
+		return nil, err
+	}
+	if open >= MaxPendingRemoteApprovalProposals {
+		return nil, ErrTooManyProposals
+	}
+	agentIDs := p.AgentIDs
+	if agentIDs == nil {
+		agentIDs = []string{}
+	}
+	required := p.Required
+	if p.ScopeType == models.ScopeClient && required != nil && !*required {
+		required = nil
+	}
+	created, err := scanRemoteApprovalProposal(tx.QueryRow(ctx, `INSERT INTO remote_approval_proposals
+		(id, scope_type, target_id, agent_ids, required, reason, proposed_by)
+		VALUES ($1, $2, $3, $4::uuid[], $5, $6, $7) RETURNING `+remoteApprovalProposalCols,
+		newID(), p.ScopeType, p.TargetID, agentIDs, required, p.Reason, p.ProposedBy))
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return created, nil
+}
+
+// GetRemoteApprovalProposal fetches one proposal by ID.
+func (s *Store) GetRemoteApprovalProposal(ctx context.Context, id string) (*models.RemoteApprovalProposal, error) {
+	return scanRemoteApprovalProposal(s.pool.QueryRow(ctx, `SELECT `+remoteApprovalProposalCols+` FROM remote_approval_proposals WHERE id=$1`, id))
+}
+
+// ListRemoteApprovalProposals returns proposals, pending first then most recent.
+func (s *Store) ListRemoteApprovalProposals(ctx context.Context, status string, limit int) ([]models.RemoteApprovalProposal, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if status != "" {
+		rows, err = s.pool.Query(ctx, `SELECT `+remoteApprovalProposalCols+` FROM remote_approval_proposals
+			WHERE status=$1 ORDER BY created_at DESC LIMIT $2`, status, limit)
+	} else {
+		rows, err = s.pool.Query(ctx, `SELECT `+remoteApprovalProposalCols+` FROM remote_approval_proposals
+			ORDER BY (status = 'awaiting_approval') DESC, created_at DESC LIMIT $1`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.RemoteApprovalProposal{}
+	for rows.Next() {
+		p, err := scanRemoteApprovalProposal(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+// ClaimRemoteApprovalProposal atomically transitions one waiting proposal to
+// approved for a single caller so concurrent approvals cannot apply twice.
+func (s *Store) ClaimRemoteApprovalProposal(ctx context.Context, id, decidedBy string) (*models.RemoteApprovalProposal, error) {
+	p, err := scanRemoteApprovalProposal(s.pool.QueryRow(ctx, `UPDATE remote_approval_proposals
+		SET status='approved', decided_by=$2, decided_at=now()
+		WHERE id=$1 AND status='awaiting_approval' RETURNING `+remoteApprovalProposalCols, id, decidedBy))
+	if errors.Is(err, ErrNotFound) {
+		if _, getErr := s.GetRemoteApprovalProposal(ctx, id); getErr == nil {
+			return nil, ErrConflict
+		}
+	}
+	return p, err
+}
+
+// FinishRemoteApprovalProposal records the final outcome of a claimed proposal.
+func (s *Store) FinishRemoteApprovalProposal(ctx context.Context, id, status string, result any) error {
+	if status != "completed" && status != "failed" {
+		return fmt.Errorf("invalid final status %q", status)
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `UPDATE remote_approval_proposals SET status=$2, result=$3 WHERE id=$1 AND status='approved'`, id, status, body)
+	return err
+}
+
+// RejectRemoteApprovalProposal discards a waiting proposal without applying it.
+func (s *Store) RejectRemoteApprovalProposal(ctx context.Context, id, decidedBy string) error {
+	ct, err := s.pool.Exec(ctx, `UPDATE remote_approval_proposals
+		SET status='rejected', decided_by=$2, decided_at=$3
+		WHERE id=$1 AND status='awaiting_approval'`, id, decidedBy, time.Now())
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		if _, getErr := s.GetRemoteApprovalProposal(ctx, id); getErr != nil {
+			return getErr
+		}
+		return ErrConflict
+	}
+	return nil
 }

@@ -53,6 +53,7 @@ var toolRiskClass = map[string]string{
 	"install_software": ClassChange, "uninstall_software": ClassChange, "restart_service": ClassChange,
 	"install_printer": ClassChange, "flush_dns": ClassChange, "reboot_device": ClassChange,
 	"propose_move_devices": ClassChange, "propose_delete_devices": ClassChange,
+	"propose_remote_approval": ClassChange,
 
 	"cancel_job": ClassStop,
 

@@ -445,6 +445,161 @@ func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 		t.Fatalf("after agent override false: effective=%v source=%q", got.EffectiveRemoteApproval, got.RemoteApprovalSource)
 	}
 
+	// Lower-level OFF override matrix: clear agent override -> inherits client=true;
+	// setting site=false disables approval for inherited devices below it even though client=true.
+	if rr := doJSON(http.MethodPut, "/api/devices/"+ag.ID+"/remote-approval", adminTok, map[string]any{"required": nil}); rr.Code != http.StatusOK {
+		t.Fatalf("clear device override = %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := doJSON(http.MethodPut, "/api/sites/"+site.ID+"/remote-approval", adminTok, map[string]any{"required": false}); rr.Code != http.StatusOK {
+		t.Fatalf("site override false = %d: %s", rr.Code, rr.Body.String())
+	}
+	got, _ = st.GetAgent(ctx, ag.ID)
+	if got.EffectiveRemoteApproval || got.RemoteApprovalSource != "site" {
+		t.Fatalf("after site=false override with client=true: effective=%v source=%q, want false/site", got.EffectiveRemoteApproval, got.RemoteApprovalSource)
+	}
+	// Department=true overrides site=false for devices in that department, and department=false overrides client=true when site inherits.
+	if rr := doJSON(http.MethodPut, "/api/groups/"+group.ID+"/remote-approval", adminTok, map[string]any{"required": true}); rr.Code != http.StatusOK {
+		t.Fatalf("group override true = %d: %s", rr.Code, rr.Body.String())
+	}
+	got, _ = st.GetAgent(ctx, ag.ID)
+	if !got.EffectiveRemoteApproval || got.RemoteApprovalSource != "group" {
+		t.Fatalf("after group=true over site=false: effective=%v source=%q, want true/group", got.EffectiveRemoteApproval, got.RemoteApprovalSource)
+	}
+	if rr := doJSON(http.MethodPut, "/api/sites/"+site.ID+"/remote-approval", adminTok, map[string]any{"required": nil}); rr.Code != http.StatusOK {
+		t.Fatalf("site reset inherit = %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr := doJSON(http.MethodPut, "/api/groups/"+group.ID+"/remote-approval", adminTok, map[string]any{"required": false}); rr.Code != http.StatusOK {
+		t.Fatalf("group override false = %d: %s", rr.Code, rr.Body.String())
+	}
+	got, _ = st.GetAgent(ctx, ag.ID)
+	if got.EffectiveRemoteApproval || got.RemoteApprovalSource != "group" {
+		t.Fatalf("after group=false over client=true: effective=%v source=%q, want false/group", got.EffectiveRemoteApproval, got.RemoteApprovalSource)
+	}
+
+	// Bulk device approval endpoint: tech without permission gets 403; admin updates selected devices atomically.
+	if rr := doJSON(http.MethodPost, "/api/devices/bulk/remote-approval", techTok, map[string]any{
+		"agent_ids": []string{ag.ID},
+		"required":  true,
+	}); rr.Code != http.StatusForbidden {
+		t.Fatalf("tech bulk remote approval = %d, want 403", rr.Code)
+	}
+	if rr := doJSON(http.MethodPost, "/api/devices/bulk/remote-approval", adminTok, map[string]any{
+		"agent_ids": []string{ag.ID},
+		"required":  true,
+	}); rr.Code != http.StatusOK {
+		t.Fatalf("admin bulk remote approval = %d: %s", rr.Code, rr.Body.String())
+	}
+	got, _ = st.GetAgent(ctx, ag.ID)
+	if !got.EffectiveRemoteApproval || got.RemoteApprovalSource != "agent" {
+		t.Fatalf("after bulk agent=true: effective=%v source=%q", got.EffectiveRemoteApproval, got.RemoteApprovalSource)
+	}
+
+	// MCP / AI proposal lifecycle: AI proposes turning off approval on the site, changes NOTHING until human approves.
+	if rr := doJSON(http.MethodPut, "/api/groups/"+group.ID+"/remote-approval", adminTok, map[string]any{"required": nil}); rr.Code != http.StatusOK {
+		t.Fatalf("reset group = %d", rr.Code)
+	}
+	if rr := doJSON(http.MethodPut, "/api/devices/"+ag.ID+"/remote-approval", adminTok, map[string]any{"required": nil}); rr.Code != http.StatusOK {
+		t.Fatalf("reset device = %d", rr.Code)
+	}
+	mcpAdminTC := ai.ToolContext{
+		Store:       st,
+		Actor:       "mcp:admin",
+		Channel:     ai.ChannelMCP,
+		Permissions: map[string]bool{models.PermDevicesRemoteApproval: true},
+	}
+	propRes := ai.Execute(ctx, mcpAdminTC, "propose_remote_approval", json.RawMessage(`{
+		"scope_type":"site",
+		"target_id":"`+site.ID+`",
+		"policy":"not_required",
+		"reason":"Site devices are headless kiosks"
+	}`))
+	var propOut struct {
+		ProposalID string `json:"proposal_id"`
+		Status     string `json:"status"`
+		Error      string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(propRes.Output), &propOut); err != nil || propOut.Error != "" || propOut.ProposalID == "" || propOut.Status != "awaiting_approval" {
+		t.Fatalf("MCP propose_remote_approval failed: %s", propRes.Output)
+	}
+	// Verify NOTHING changed in DB while awaiting approval!
+	got, _ = st.GetAgent(ctx, ag.ID)
+	if !got.EffectiveRemoteApproval || got.RemoteApprovalSource != "client" {
+		t.Fatalf("proposal unexpectedly mutated policy before approval: effective=%v source=%q", got.EffectiveRemoteApproval, got.RemoteApprovalSource)
+	}
+	// Tech without devices.remote.approval cannot approve or reject the proposal.
+	if rr := doJSON(http.MethodPost, "/api/remote-approval-proposals/"+propOut.ProposalID+"/approve", techTok, nil); rr.Code != http.StatusForbidden {
+		t.Fatalf("tech approve proposal = %d, want 403", rr.Code)
+	}
+	if rr := doJSON(http.MethodPost, "/api/remote-approval-proposals/"+propOut.ProposalID+"/reject", techTok, nil); rr.Code != http.StatusForbidden {
+		t.Fatalf("tech reject proposal = %d, want 403", rr.Code)
+	}
+	// Scoped user cannot see or decide an out-of-scope proposal (returns 404).
+	otherClient2, err := st.CreateClient(ctx, "Other Co "+uuid.NewString()[:8])
+	if err != nil {
+		t.Fatalf("create other client: %v", err)
+	}
+	scopedUser, err := st.CreateUserWithScopes(ctx, "scoped-appr-"+uuid.NewString()[:6], "hash", models.RoleAdmin,
+		[]models.UserScope{{ScopeType: models.ScopeClient, ScopeID: otherClient2.ID}})
+	if err != nil {
+		t.Fatalf("create scoped admin: %v", err)
+	}
+	scopedUserID := scopedUser.ID
+	scopedTok := auth.NewToken()
+	if err := st.CreateSession(ctx, scopedUserID, auth.Hash(scopedTok), time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("create scoped session: %v", err)
+	}
+	// Scoped MCP credential cannot propose for an out-of-scope site.
+	mcpScopedTC := ai.ToolContext{
+		Store:       st,
+		Actor:       "mcp:scoped-appr",
+		ScopeUserID: scopedUserID,
+		Channel:     ai.ChannelMCP,
+		Permissions: map[string]bool{models.PermDevicesRemoteApproval: true},
+	}
+	if out := ai.Execute(ctx, mcpScopedTC, "propose_remote_approval", json.RawMessage(`{"scope_type":"site","target_id":"`+site.ID+`","policy":"not_required","reason":"unauthorized"}`)).Output; !strings.Contains(out, "outside your access scope") {
+		t.Fatalf("scoped MCP propose out-of-scope site = %s, want outside scope error", out)
+	}
+	if rr := doJSON(http.MethodPost, "/api/remote-approval-proposals/"+propOut.ProposalID+"/approve", scopedTok, nil); rr.Code != http.StatusNotFound {
+		t.Fatalf("scoped user approve out-of-scope proposal = %d, want 404", rr.Code)
+	}
+	if rr := doJSON(http.MethodGet, "/api/remote-approval-proposals?status=awaiting_approval", scopedTok, nil); rr.Code != http.StatusOK || strings.Contains(rr.Body.String(), propOut.ProposalID) {
+		t.Fatalf("scoped user list leaked out-of-scope proposal: %d %s", rr.Code, rr.Body.String())
+	}
+	// Admin sees, approves once (applies site=false override), and second approval returns 409 Conflict.
+	if rr := doJSON(http.MethodGet, "/api/remote-approval-proposals?status=awaiting_approval", adminTok, nil); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), propOut.ProposalID) {
+		t.Fatalf("admin list missing proposal: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doJSON(http.MethodPost, "/api/remote-approval-proposals/"+propOut.ProposalID+"/approve", adminTok, nil); rr.Code != http.StatusOK {
+		t.Fatalf("admin approve proposal = %d: %s", rr.Code, rr.Body.String())
+	}
+	got, _ = st.GetAgent(ctx, ag.ID)
+	if got.EffectiveRemoteApproval || got.RemoteApprovalSource != "site" {
+		t.Fatalf("after approving site=not_required proposal: effective=%v source=%q, want false/site", got.EffectiveRemoteApproval, got.RemoteApprovalSource)
+	}
+	if rr := doJSON(http.MethodPost, "/api/remote-approval-proposals/"+propOut.ProposalID+"/approve", adminTok, nil); rr.Code != http.StatusConflict {
+		t.Fatalf("double-approve proposal = %d, want 409", rr.Code)
+	}
+	// Bulk agent proposal rejected leaves device untouched.
+	bulkPropRes := ai.Execute(ctx, mcpAdminTC, "propose_remote_approval", json.RawMessage(`{
+		"scope_type":"agent",
+		"agent_ids":["`+ag.ID+`"],
+		"policy":"required",
+		"reason":"Protect workstation"
+	}`))
+	var bulkPropOut struct {
+		ProposalID string `json:"proposal_id"`
+	}
+	if err := json.Unmarshal([]byte(bulkPropRes.Output), &bulkPropOut); err != nil || bulkPropOut.ProposalID == "" {
+		t.Fatalf("MCP bulk agent proposal failed: %s", bulkPropRes.Output)
+	}
+	if rr := doJSON(http.MethodPost, "/api/remote-approval-proposals/"+bulkPropOut.ProposalID+"/reject", adminTok, nil); rr.Code != http.StatusOK {
+		t.Fatalf("admin reject proposal = %d: %s", rr.Code, rr.Body.String())
+	}
+	got, _ = st.GetAgent(ctx, ag.ID)
+	if got.EffectiveRemoteApproval {
+		t.Fatalf("rejected proposal unexpectedly enabled approval on device")
+	}
+
 	// Upload, fetch, and delete custom remote chat logo.
 	img := image.NewNRGBA(image.Rect(0, 0, 128, 64))
 	img.SetNRGBA(10, 10, color.NRGBA{R: 20, G: 100, B: 220, A: 255})

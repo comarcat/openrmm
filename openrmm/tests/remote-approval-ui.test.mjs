@@ -157,4 +157,59 @@ test('SiteDetail places remote approval in Site and Department 3-dots menus alon
   assert.match(sitePanelSrc, /<Modal open=\{!!approvalDept\}[\s\S]*?<RemoteApprovalSelect scopeType="group"/);
   // No compact inline RemoteApprovalSelect remains on the site header or department rows.
   assert.doesNotMatch(sitePanelSrc, /<RemoteApprovalSelect[^>]*\bcompact\b/);
+  // Bulk checkbox action button and modal exist for selected devices.
+  assert.match(sitePanelSrc, /canRemoteApproval = can\('devices\.remote\.approval'\)/);
+  assert.match(sitePanelSrc, /t\('site\.approvalN'/);
+  assert.match(sitePanelSrc, /data-bulk-approval-devices/);
+  assert.match(sitePanelSrc, /api\.bulkSetRemoteApproval\(activePicked, required\)/);
+});
+
+test('DeviceRemoteApproval read-only mode distinguishes explicit OFF override from default off', () => {
+  const code = devicesSrc.slice(
+    devicesSrc.indexOf('function DeviceRemoteApproval('),
+    devicesSrc.indexOf('function DeviceDetail('),
+  );
+  const sandbox = {
+    React: {
+      createElement(type, props, ...children) {
+        return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children };
+      },
+    },
+    useState: (v) => [v, () => {}],
+    useToast: () => ({ success() {}, error() {} }),
+    api: {},
+    window: { dataBus: { emit() {} } },
+    t: (k) => k,
+    tEnum: (p, v) => `${p}.${v}`,
+    cx: (...v) => v.filter(Boolean).join(' '),
+    Select: 'Select',
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox);
+  const textOf = (n) => (n == null ? '' : typeof n === 'string' ? n : Array.isArray(n) ? n.map(textOf).join('') : textOf(n.children));
+
+  const siteOff = sandbox.DeviceRemoteApproval({
+    device: { id: 'd1', site_id: 's1', remote_approval_required: null, effective_remote_approval: false, remote_approval_source: 'site' },
+    sites: [{ id: 's1', client_id: 'c1', remote_approval_required: false }],
+    clients: [{ id: 'c1', remote_approval_required: true }],
+    groups: [],
+    canEdit: false,
+  });
+  const out = textOf(siteOff);
+  assert.match(out, /approval\.notRequired/);
+  assert.match(out, /approval\.source\.site/);
+  assert.doesNotMatch(out, /approval\.offDefault/);
+});
+
+test('RemoteApprovalProposalsPanel wires human review, weakening warning, and permission guard', () => {
+  const propSrc = rmm2Src.slice(
+    rmm2Src.indexOf('function RemoteApprovalProposalsPanel('),
+    rmm2Src.indexOf('function RemoteApprovalSelect('),
+  );
+  assert.match(propSrc, /api\.listRemoteApprovalProposals\('awaiting_approval'\)/);
+  assert.match(propSrc, /canDecide=\{can\('devices\.remote\.approval'\)\}/);
+  assert.match(propSrc, /api\.approveRemoteApprovalProposal\(proposal\.id\)/);
+  assert.match(propSrc, /api\.rejectRemoteApprovalProposal\(proposal\.id\)/);
+  assert.match(propSrc, /approval\.proposals\.weakenWarn/);
+  assert.match(devicesSrc, /window\.RemoteApprovalProposalsPanel/);
 });

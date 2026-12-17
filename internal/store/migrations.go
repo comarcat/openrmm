@@ -186,6 +186,9 @@ var migrationV51SQL string
 //go:embed migrations/052_remote_approval_and_branding.sql
 var migrationV52SQL string
 
+//go:embed migrations/053_remote_approval_proposals.sql
+var migrationV53SQL string
+
 var migrations = []migration{
 	{version: 1, name: "baseline", sql: migrationV1SQL},
 	{version: 2, name: "pending_totp_secret", sql: migrationV2SQL},
@@ -239,6 +242,7 @@ var migrations = []migration{
 	{version: 50, name: "client_site_notification_routing", sql: migrationV50SQL},
 	{version: 51, name: "check_failure_tasks", sql: migrationV51SQL},
 	{version: 52, name: "remote_approval_and_branding", sql: migrationV52SQL},
+	{version: 53, name: "remote_approval_proposals", sql: migrationV53SQL},
 }
 
 // Migrate applies pending migrations atomically. The transaction-scoped lock

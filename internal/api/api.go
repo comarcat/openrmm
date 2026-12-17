@@ -301,6 +301,12 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Put("/sites/{id}/remote-approval", s.setScopeRemoteApproval(models.ScopeSite))
 		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Put("/groups/{id}/remote-approval", s.setScopeRemoteApproval(models.ScopeGroup))
 		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Put("/devices/{id}/remote-approval", s.setScopeRemoteApproval(models.ScopeAgent))
+		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Post("/devices/bulk/remote-approval", s.bulkSetRemoteApproval)
+		// AI / MCP proposals for remote access approval policy changes. Listing
+		// requires visibility; deciding always requires devices.remote.approval.
+		r.With(s.requirePermissionAny(models.PermDevicesView, models.PermClientsView, models.PermDevicesRemoteApproval)).Get("/remote-approval-proposals", s.listRemoteApprovalProposals)
+		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Post("/remote-approval-proposals/{id}/approve", s.approveRemoteApprovalProposal)
+		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Post("/remote-approval-proposals/{id}/reject", s.rejectRemoteApprovalProposal)
 
 		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices", s.listDevices)
 		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices/limit", s.deviceLimitInfo)

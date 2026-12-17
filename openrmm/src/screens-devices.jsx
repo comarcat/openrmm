@@ -300,6 +300,7 @@ function DevicesScreen({ navigate }) {
       </Card>
 
       <PendingDeviceOperations devices={devices} sites={sites} groups={groups} />
+      {window.RemoteApprovalProposalsPanel && <window.RemoteApprovalProposalsPanel />}
 
       {devicesQ.error && devices.length > 0 && (
         <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
@@ -691,7 +692,9 @@ function DeviceRemoteApproval({ device, sites, clients, groups, canEdit, onUpdat
         </Select>
       ) : (
         <span className={cx(device.effective_remote_approval ? 'text-warn font-medium' : 'text-ink')}>
-          {device.effective_remote_approval ? t('approval.required') : t('approval.offDefault')}
+          {device.effective_remote_approval
+            ? t('approval.required')
+            : (device.remote_approval_source && device.remote_approval_source !== 'default' ? t('approval.notRequired') : t('approval.offDefault'))}
           {device.remote_approval_source && device.remote_approval_source !== 'default' && device.remote_approval_source !== 'agent'
             ? ' (' + tEnum('approval.source', device.remote_approval_source) + ')' : ''}
         </span>

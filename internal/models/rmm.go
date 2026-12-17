@@ -230,6 +230,28 @@ const (
 	DeviceOpDelete = "delete"
 )
 
+// RemoteApprovalProposal is a human-reviewed request (from built-in AI chat or
+// an MCP client) to change remote access approval on a client, site,
+// department (group), or set of devices. Nothing takes effect until an
+// authorized person approves it in the console.
+type RemoteApprovalProposal struct {
+	ID              string          `json:"id"`
+	ScopeType       string          `json:"scope_type"` // client | site | group | agent
+	TargetID        *string         `json:"target_id,omitempty"`
+	TargetName      string          `json:"target_name,omitempty"`
+	CurrentRequired *bool           `json:"current_required,omitempty"`
+	AgentIDs        []string        `json:"agent_ids"`
+	AgentNames      []string        `json:"agent_names,omitempty"`
+	Required        *bool           `json:"required"` // true=required, false=not_required override, nil=inherit/off
+	Reason          string          `json:"reason"`
+	Status          string          `json:"status"` // awaiting_approval | approved | completed | failed | rejected
+	ProposedBy      string          `json:"proposed_by"`
+	DecidedBy       string          `json:"decided_by"`
+	Result          json.RawMessage `json:"result"`
+	CreatedAt       time.Time       `json:"created_at"`
+	DecidedAt       *time.Time      `json:"decided_at,omitempty"`
+}
+
 // Script is a reusable script in the library.
 type Script struct {
 	ID          string    `json:"id"`

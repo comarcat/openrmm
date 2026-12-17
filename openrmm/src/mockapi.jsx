@@ -481,6 +481,10 @@ const api = {
     const seg = { client: 'clients', site: 'sites', group: 'groups', agent: 'devices' }[scope];
     return PUT('/api/' + seg + '/' + encodeURIComponent(id) + '/remote-approval', { required });
   },
+  bulkSetRemoteApproval(agent_ids, required) { return POST('/api/devices/bulk/remote-approval', { agent_ids, required }); },
+  listRemoteApprovalProposals(status) { return GET('/api/remote-approval-proposals' + qs({ status })); },
+  approveRemoteApprovalProposal(id) { return POST('/api/remote-approval-proposals/' + encodeURIComponent(id) + '/approve', {}); },
+  rejectRemoteApprovalProposal(id) { return POST('/api/remote-approval-proposals/' + encodeURIComponent(id) + '/reject', {}); },
   async getRemoteLogoBlob() {
     const headers = {};
     if (session && session.token) headers.Authorization = 'Bearer ' + session.token;
