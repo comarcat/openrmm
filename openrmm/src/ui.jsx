@@ -117,11 +117,11 @@ function Button({ variant = 'secondary', size = 'md', icon, iconRight, children,
   const sizes = { sm: 'h-7 px-2.5 text-[12.5px]', md: 'h-9 px-3.5 text-[13px]', lg: 'h-11 px-5 text-[14px]', icon: 'h-9 w-9' };
   const variants = {
     primary: 'bg-brand text-white hover:bg-brandhi shadow-xs shadow-brand/30',
-    secondary: 'bg-elevated text-ink border border-line2 hover:border-faint hover:bg-card',
+    secondary: 'bg-raised text-ink border border-line2 hover:border-faint hover:bg-card',
     ghost: 'text-muted hover:text-ink hover:bg-elevated',
     subtle: 'bg-elevated/60 text-muted hover:text-ink hover:bg-elevated border border-line',
     danger: 'bg-bad/15 text-bad border border-bad/30 hover:bg-bad/25',
-    success: 'bg-ok text-[#04130c] hover:brightness-110 shadow-xs shadow-ok/30 font-semibold',
+    success: 'bg-ok text-onok hover:brightness-110 shadow-xs shadow-ok/30 font-semibold',
   };
   return (
     <button className={cx(base, sizes[size], variants[variant], className)} {...rest}>
@@ -154,7 +154,7 @@ function StatusPill({ status, label, size = 'md', pulse }) {
   const colorMap = {
     ok: 'text-ok bg-oksoft border-ok/25', warn: 'text-warn bg-warnsoft border-warn/25',
     run: 'text-run bg-runsoft border-run/25', bad: 'text-bad bg-badsoft border-bad/25',
-    muted: 'text-faint bg-elevated border-line2',
+    muted: 'text-faint bg-raised border-line2',
   };
   return (
     <span className={cx('inline-flex items-center gap-1.5 rounded-full border font-medium whitespace-nowrap', colorMap[c], size === 'sm' ? 'px-1.5 py-0.5 text-[10.5px]' : 'px-2 py-[3px] text-[11.5px]')}>
@@ -311,7 +311,7 @@ function Combobox({ value, onChange, options = [], placeholder = t('ui.select'),
       </button>
       <Icon name="chevdown" size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
       {open && (
-        <div className="absolute z-30 mt-1 w-full rounded-lg bg-elevated border border-line shadow-xl overflow-hidden">
+        <div className="absolute z-30 mt-1 w-full rounded-lg bg-raised border border-line shadow-xl overflow-hidden">
           <div className="p-1.5 border-b border-line">
             <div className="relative">
               <Icon name="search" size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
@@ -329,7 +329,7 @@ function Combobox({ value, onChange, options = [], placeholder = t('ui.select'),
             {groups.length === 0 && !canCreate && <div className="px-3 py-2 text-[12px] text-faint">{t('ui.noMatches')}</div>}
             {canCreate && (
               <button type="button" onClick={() => pick(typed)}
-                className="w-full text-left px-3 py-1.5 text-[13px] flex items-center gap-2 text-brandhi hover:bg-app transition">
+                className="w-full text-left px-3 py-1.5 text-[13px] flex items-center gap-2 text-brandhi hover:bg-app [.light_&]:hover:bg-elevated transition">
                 <Icon name="plus" size={14} className="shrink-0" />
                 <span className="truncate">{t('ui.createNamed', { name: typed })}</span>
               </button>
@@ -340,7 +340,7 @@ function Combobox({ value, onChange, options = [], placeholder = t('ui.select'),
                 {g.name && <div className="px-3 pt-1.5 pb-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-faint">{g.name}</div>}
                 {g.items.map((o) => (
                   <button key={o.value} type="button" onClick={() => pick(o.value)}
-                    className={cx('w-full text-left px-3 py-1.5 text-[13px] flex items-center gap-2 hover:bg-app transition', o.value === value ? 'text-brandhi' : 'text-ink')}>
+                    className={cx('w-full text-left px-3 py-1.5 text-[13px] flex items-center gap-2 hover:bg-app [.light_&]:hover:bg-elevated transition', o.value === value ? 'text-brandhi' : 'text-ink')}>
                     <span className="truncate flex-1">{o.label}</span>
                     {o.value === value && <Icon name="check" size={14} className="text-brandhi shrink-0" />}
                   </button>
@@ -369,11 +369,11 @@ function Avatar({ name, size = 28 }) {
   return <span className={cx('inline-flex items-center justify-center rounded-full font-semibold text-white shrink-0', `avatar-${size}`, `avatar-tone-${tone}`)}>{initials}</span>;
 }
 function RoleBadge({ role }) {
-  const map = { admin: 'text-brandhi bg-brandsoft border-brand/30', tech: 'text-run bg-runsoft border-run/25', readonly: 'text-faint bg-elevated border-line2' };
+  const map = { admin: 'text-brandhi bg-brandsoft border-brand/30', tech: 'text-run bg-runsoft border-run/25', readonly: 'text-faint bg-raised border-line2' };
   const builtin = role === 'admin' || role === 'tech' || role === 'readonly';
   return <span className={cx('inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide', map[role] || map.readonly)}>{builtin ? t('role.' + role) : role}</span>;
 }
-function Kbd({ children }) { return <kbd className="inline-flex items-center h-5 px-1.5 rounded-sm border border-line2 bg-elevated text-[10.5px] text-muted font-sans">{children}</kbd>; }
+function Kbd({ children }) { return <kbd className="inline-flex items-center h-5 px-1.5 rounded-sm border border-line2 bg-raised text-[10.5px] text-muted font-sans">{children}</kbd>; }
 
 function Skeleton({ className = '' }) { return <div className={cx('relative overflow-hidden rounded-md bg-elevated', className)}><div className="absolute inset-0 -translate-x-full animate-[shimmer_1.4s_infinite] bg-gradient-to-r from-transparent via-white/[0.04] to-transparent" /></div>; }
 
@@ -399,7 +399,7 @@ class ErrorBoundary extends React.Component {
 function EmptyState({ icon = 'info', title, msg, action }) {
   return (
     <div className="flex flex-col items-center justify-center text-center py-16 px-6">
-      <div className="h-12 w-12 rounded-2xl bg-elevated border border-line flex items-center justify-center text-faint mb-3.5"><Icon name={icon} size={22} /></div>
+      <div className="h-12 w-12 rounded-2xl bg-raised border border-line flex items-center justify-center text-faint mb-3.5"><Icon name={icon} size={22} /></div>
       <div className="text-[14px] font-semibold text-ink">{title}</div>
       {msg && <div className="text-[13px] text-muted mt-1 max-w-sm">{msg}</div>}
       {action && <div className="mt-4">{action}</div>}
@@ -415,7 +415,7 @@ function Tip({ children, label, place = 'top' }) {
   return (
     <span className="relative group inline-flex">
       {children}
-      <span className={cx('pointer-events-none absolute whitespace-nowrap rounded-md bg-elevated border border-line2 px-2 py-1 text-[11px] text-ink opacity-0 group-hover:opacity-100 transition-opacity z-50 shadow-lg',
+      <span className={cx('pointer-events-none absolute whitespace-nowrap rounded-md bg-raised border border-line2 px-2 py-1 text-[11px] text-ink opacity-0 group-hover:opacity-100 transition-opacity z-50 shadow-lg',
         place === 'bottom-end' ? 'top-full right-0 mt-1.5' : 'bottom-full left-1/2 -translate-x-1/2 mb-1.5')}>{label}</span>
     </span>
   );
@@ -509,6 +509,15 @@ function tokenizeLine(line, shell) {
   return nodes;
 }
 
+// CodeBlock, CodeEditor and OutputBlock are dark in both themes, so a line
+// inside one takes the dark palette's line colour: border-line follows the
+// theme and is near-white on them in the light one. Only their outer edge,
+// which sits against the page, follows the theme.
+const CODE_SURFACE_LINE = 'border-[#24262f]';
+// Status text inside them takes the dark palette's colours for the same
+// reason: the light theme's are darker, for contrast on white, and dim here.
+const CODE_SURFACE_TEXT = { ok: 'text-[#34d399]', warn: 'text-[#fbbf24]', bad: 'text-[#f87171]' };
+
 // wrap soft-wraps long lines instead of scrolling them sideways. Off by default:
 // a script is easier to read when its indentation is literal and a long line is
 // visibly long. It is for the one-line commands an operator has to read and copy
@@ -519,11 +528,11 @@ function CodeBlock({ code = '', shell = 'bash', maxHeight = 320, showCopy = true
   return (
     <div className="rounded-xl border border-line2 bg-[#0a0b0e] overflow-hidden">
       {(label || dryRun || showCopy) && (
-        <div className="flex items-center justify-between px-3 h-9 border-b border-line bg-elevated/40">
+        <div className={cx('flex items-center justify-between px-3 h-9 border-b bg-elevated/40', CODE_SURFACE_LINE)}>
           <div className="flex items-center gap-2 min-w-0">
             <Icon name="terminal" size={13} className="text-faint" />
             <span className="text-[11.5px] text-muted font-medium">{label || shell}</span>
-            {dryRun && <span className="inline-flex items-center gap-1 rounded-md bg-warnsoft border border-warn/25 text-warn px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide whitespace-nowrap"><Icon name="eye" size={11} />{t('ui.dryRun')}</span>}
+            {dryRun && <span className={cx('inline-flex items-center gap-1 rounded-md bg-warnsoft border border-transparent px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide whitespace-nowrap', CODE_SURFACE_TEXT.warn)}><Icon name="eye" size={11} />{t('ui.dryRun')}</span>}
           </div>
           {showCopy && <CopyButton value={code} variant="ghost" size="sm" />}
         </div>
@@ -552,7 +561,7 @@ function CodeEditor({ value, onChange, shell = 'bash', minHeight = 200, placehol
   const sync = (e) => { if (preRef.current) { preRef.current.scrollTop = e.target.scrollTop; preRef.current.scrollLeft = e.target.scrollLeft; } };
   return (
     <div className="rounded-xl border border-line2 bg-[#0a0b0e] overflow-hidden focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/25 transition">
-      <div className="flex items-center gap-2 px-3 h-8 border-b border-line bg-elevated/40">
+      <div className={cx('flex items-center gap-2 px-3 h-8 border-b bg-elevated/40', CODE_SURFACE_LINE)}>
         <Icon name="terminal" size={12} className="text-faint" />
         <span className="text-[11px] text-muted font-medium">{shell}</span>
         <span className="ml-auto text-[10.5px] text-faint">{lines.length} lines</span>
@@ -573,13 +582,13 @@ function OutputBlock({ stdout, stderr, exitCode }) {
   const has = stdout || stderr;
   return (
     <div className="rounded-xl border border-line2 bg-[#0a0b0e] overflow-hidden">
-      <div className="flex items-center justify-between px-3 h-8 border-b border-line bg-elevated/40">
+      <div className={cx('flex items-center justify-between px-3 h-8 border-b bg-elevated/40', CODE_SURFACE_LINE)}>
         <span className="text-[11.5px] text-muted font-medium flex items-center gap-1.5"><Icon name="terminal" size={12} />{t('ui.output')}</span>
-        {exitCode != null && <span className={cx('text-[11px] font-semibold mono', exitCode === 0 ? 'text-ok' : 'text-bad')}>exit {exitCode}</span>}
+        {exitCode != null && <span className={cx('text-[11px] font-semibold mono', exitCode === 0 ? CODE_SURFACE_TEXT.ok : CODE_SURFACE_TEXT.bad)}>exit {exitCode}</span>}
       </div>
       <div className="p-3 mono text-[12px] leading-relaxed max-h-64 overflow-auto scroll-area whitespace-pre-wrap">
         {stdout && <div className="text-[#c8d0e0]">{stdout}</div>}
-        {stderr && <div className="text-bad mt-1">{stderr}</div>}
+        {stderr && <div className={cx('mt-1', CODE_SURFACE_TEXT.bad)}>{stderr}</div>}
         {!has && <div className="text-faint">{t('ui.noOutput')}</div>}
       </div>
     </div>

@@ -241,14 +241,14 @@ function ReportsScreen() {
         ) : (
           <div className="overflow-auto scroll-area max-h-[calc(100vh-280px)]">
             <table className="w-full text-[12.5px] border-collapse">
-              <thead className="sticky top-0 z-10 bg-elevated/95 backdrop-blur-sm">
+              <thead className="sticky top-0 z-10 bg-card [&_th]:shadow-[inset_0_-1px_0_var(--line)]">
                 <tr className="text-left text-faint">
-                  {visibleCols.map((c) => <th key={c.key} className="font-medium px-4 py-2.5 whitespace-nowrap border-b border-line">{colLabel(c)}</th>)}
+                  {visibleCols.map((c) => <th key={c.key} className="font-medium px-4 py-2.5 whitespace-nowrap">{colLabel(c)}</th>)}
                 </tr>
               </thead>
               <tbody>
                 {pageRows.map((r, i) => (
-                  <tr key={i} className="border-b border-line/60 hover:bg-white/[0.02]">
+                  <tr key={i} className="border-b border-line hover:bg-white/[0.02] [.light_&]:hover:bg-elevated">
                     {visibleCols.map((c) => (
                       <td key={c.key} className={cx('px-4 py-2 align-top', c.className)}>
                         {c.cell ? c.cell(r) : (c.text(r) || <span className="text-faint">—</span>)}

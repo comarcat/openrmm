@@ -463,7 +463,7 @@ function ChecksScreen({ route } = {}) {
         <div className="rounded-xl border border-ok/25 bg-oksoft px-3.5 py-3"><div className="text-[11px] text-muted">{t('status.passing')}</div><div className="text-[22px] font-semibold text-ok tabular">{summary.passing}</div></div>
         <div className="rounded-xl border border-warn/25 bg-warnsoft px-3.5 py-3"><div className="text-[11px] text-muted">{t('status.warning')}</div><div className="text-[22px] font-semibold text-warn tabular">{summary.warning}</div></div>
         <div className="rounded-xl border border-bad/25 bg-badsoft px-3.5 py-3"><div className="text-[11px] text-muted">{t('status.failing')}</div><div className="text-[22px] font-semibold text-bad tabular">{summary.failing}</div></div>
-        <div className="rounded-xl border border-line bg-elevated px-3.5 py-3"><div className="text-[11px] text-muted">{t('status.unknown')}</div><div className="text-[22px] font-semibold text-faint tabular">{summary.unknown}</div></div>
+        <div className="rounded-xl border border-line bg-raised px-3.5 py-3"><div className="text-[11px] text-muted">{t('status.unknown')}</div><div className="text-[22px] font-semibold text-faint tabular">{summary.unknown}</div></div>
       </div>
 
       <Card className="mb-4">
@@ -543,7 +543,7 @@ function CheckDetail({ check, onClose, devMap, onEdit, canViewOverrides }) {
   return (
     <Drawer open={!!check} onClose={onClose} width="max-w-[620px]">
       <div className="px-5 py-4 border-b border-line flex items-start gap-3">
-        <div className="h-10 w-10 rounded-xl bg-elevated border border-line flex items-center justify-center text-muted shrink-0"><Icon name={ct.icon} size={19} /></div>
+        <div className="h-10 w-10 rounded-xl bg-raised border border-line flex items-center justify-center text-muted shrink-0"><Icon name={ct.icon} size={19} /></div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 min-w-0"><h2 className="text-[16px] font-semibold text-ink truncate">{check.name}</h2><span className="shrink-0"><StatusPill status={checkAggregateStatus(check)} size="sm" /></span></div>
           <div className="text-[12px] text-muted mt-0.5 truncate">{ct.label} · {dev?.hostname || t('checks.policyTarget')} · {ct.server ? t('rules.server') : t('checks.every', { interval: fmtInterval(check.interval_sec) })}</div>
@@ -739,7 +739,7 @@ function AttachmentsField({ value, onChange, devMap, policies, disabled }) {
   return (
     <div className="space-y-2" data-attachments="">
       {value.length > 0 && <div className="flex flex-wrap gap-1.5">{value.map((a) => { const label = attachmentLabel(a, devMap, policies); return (
-        <span key={attachmentKey(a)} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-2 py-1 text-[12px] text-ink">
+        <span key={attachmentKey(a)} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-raised px-2 py-1 text-[12px] text-ink">
           <Icon name={a.policy_id ? 'policy' : 'devices'} size={12} className={a.policy_id ? 'text-brandhi' : 'text-faint'} />
           <span className="truncate max-w-[200px]">{label}</span>
           {!disabled && <button type="button" aria-label={t('action.remove') + ': ' + label} onClick={() => onChange(value.filter((x) => attachmentKey(x) !== attachmentKey(a)))} className="text-faint hover:text-ink"><Icon name="close" size={12} /></button>}
@@ -764,7 +764,7 @@ function AppliesTo({ item, devMap, policies }) {
     <span className="flex items-center gap-1.5" title={atts.length > 1 ? all : undefined}>
       {first.policy_id ? <Icon name="policy" size={13} className="text-brandhi" /> : dev ? <OsIcon os={dev.os} size={13} /> : <Icon name="devices" size={13} className="text-faint" />}
       <span className={cx('truncate max-w-[180px]', first.policy_id && 'text-brandhi')}>{label}</span>
-      {atts.length > 1 && <span className="rounded-md border border-line bg-elevated px-1.5 text-[10.5px] text-muted">{t('attach.more', { n: atts.length - 1 })}</span>}
+      {atts.length > 1 && <span className="rounded-md border border-line bg-raised px-1.5 text-[10.5px] text-muted">{t('attach.more', { n: atts.length - 1 })}</span>}
     </span>
   );
 }
@@ -885,7 +885,7 @@ function EditProposalReview({ id, onClose }) {
   };
   const changeList = (title, items, render) => (items.length > 0 && (
     <div className="space-y-1"><div className="text-[11px] uppercase tracking-wide text-faint">{title}</div>
-      <div className="flex flex-wrap gap-1.5">{items.map((x, i) => <span key={i} className="rounded-md border border-line bg-elevated px-2 py-0.5 text-[12px] text-ink">{render(x)}</span>)}</div></div>));
+      <div className="flex flex-wrap gap-1.5">{items.map((x, i) => <span key={i} className="rounded-md border border-line bg-raised px-2 py-0.5 text-[12px] text-ink">{render(x)}</span>)}</div></div>));
   return (
     <Modal open onClose={onClose} width="max-w-3xl">
       <div className="px-5 py-4 border-b border-line flex items-center justify-between">
@@ -1307,7 +1307,7 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
         {inline && <CodeBlock code={task.script} shell={task.shell} maxHeight={180} label={task.shell} />}
         <Field label={t('tasks.schedule')}>
           <div className="flex gap-1 p-0.5 bg-app rounded-lg border border-line2 w-fit mb-2">
-            {['interval', 'daily', 'weekly', 'on_check_failure'].filter((v) => v !== 'on_check_failure' || !defaultPolicyId || task?.schedule_kind === v).map((v) => [v, t('tasks.kind.' + v)]).map(([v, l]) => <button key={v} onClick={() => setKind(v)} className={cx('h-7 px-3 rounded-md text-[12px] font-medium transition', kind === v ? 'bg-elevated text-ink' : 'text-faint hover:text-muted')}>{l}</button>)}
+            {['interval', 'daily', 'weekly', 'on_check_failure'].filter((v) => v !== 'on_check_failure' || !defaultPolicyId || task?.schedule_kind === v).map((v) => [v, t('tasks.kind.' + v)]).map(([v, l]) => <button key={v} onClick={() => setKind(v)} className={cx('h-7 px-3 rounded-md text-[12px] font-medium transition', kind === v ? 'bg-raised text-ink shadow-sm' : 'text-faint hover:text-muted')}>{l}</button>)}
           </div>
           {kind === 'interval' && (
             <div className="flex items-center gap-2"><span className="text-[12.5px] text-muted">{t('tasks.everyLabel')}</span><Input type="number" value={Math.round(intervalSec / 60)} onChange={(e) => setIntervalSec(Number(e.target.value) * 60)} className="w-24" /><span className="text-[12.5px] text-muted">{t('tasks.minutes')}</span></div>

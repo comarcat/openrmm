@@ -6,8 +6,8 @@ const PATCH_CLASS_STYLE = {
   critical: 'text-bad bg-badsoft border-bad/25',
   important: 'text-warn bg-warnsoft border-warn/25',
   moderate: 'text-warn bg-warnsoft border-warn/25',
-  optional: 'text-faint bg-elevated border-line2',
-  other: 'text-faint bg-elevated border-line2',
+  optional: 'text-faint bg-raised border-line2',
+  other: 'text-faint bg-raised border-line2',
 };
 function ClassBadge({ c }) {
   return <span className={cx('inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide', PATCH_CLASS_STYLE[c] || PATCH_CLASS_STYLE.other)}>{tEnum('patch.class', c)}</span>;
@@ -18,7 +18,7 @@ const COMPLIANCE_STYLE = {
   compliant: 'text-ok bg-oksoft border-ok/25',
   at_risk: 'text-warn bg-warnsoft border-warn/25',
   critical: 'text-bad bg-badsoft border-bad/25',
-  unknown: 'text-faint bg-elevated border-line2',
+  unknown: 'text-faint bg-raised border-line2',
 };
 // A single field of the wrong shape used to blank the whole screen: a policy
 // whose auto_approve arrived as "security" instead of ["security"] threw on
@@ -34,7 +34,7 @@ function asList(value) {
 // are. Approved stays approved through the install: a claimed or failed install
 // is not a reason to ask for the decision again. Label: t('patch.approval.<a>').
 const APPROVAL_STYLE = {
-  pending: 'text-faint bg-elevated border-line2',
+  pending: 'text-faint bg-raised border-line2',
   approved: 'text-ok bg-oksoft border-ok/25',
   declined: 'text-bad bg-badsoft border-bad/25',
   partial: 'text-warn bg-warnsoft border-warn/25',
@@ -265,7 +265,7 @@ function ComplianceTab({ navigate } = {}) {
   const entries = paged.entries;
   const sortBy = (key) => setSort((s) => ({ key, dir: s.key === key && s.dir === 'asc' ? 'desc' : 'asc' }));
   const sortTh = (key, label) => (
-    <th key={key} className={cx('font-medium py-2.5 whitespace-nowrap border-b border-line', key === 'hostname' ? 'px-4' : 'px-3')} aria-sort={sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+    <th key={key} className={cx('font-medium py-2.5 whitespace-nowrap', key === 'hostname' ? 'px-4' : 'px-3')} aria-sort={sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
       <button type="button" onClick={() => sortBy(key)} className="inline-flex items-center gap-1 hover:text-ink">
         {label}{sort.key === key && <Icon name={sort.dir === 'asc' ? 'chevdown' : 'chevright'} size={11} className={sort.dir === 'asc' ? '' : '-rotate-90'} />}
       </button>
@@ -307,7 +307,7 @@ function ComplianceTab({ navigate } = {}) {
           : (<>
             <div className="overflow-auto scroll-area max-h-[calc(100vh-260px)]">
               <table className="w-full text-[12.5px] border-collapse whitespace-nowrap">
-                <thead className="sticky top-0 bg-elevated/95 backdrop-blur-sm text-left text-faint">
+                <thead className="sticky top-0 z-10 bg-card [&_th]:shadow-[inset_0_-1px_0_var(--line)] text-left text-faint">
                   <tr>
                     {sortTh('hostname', t('patches.col.host'))}
                     {sortTh('description', t('common.description'))}
@@ -319,14 +319,14 @@ function ComplianceTab({ navigate } = {}) {
                     {sortTh('failed', t('patches.col.failed'))}
                     {sortTh('reboot_pending', t('patches.col.reboot'))}
                     {sortTh('last_scan', t('patches.col.lastScan'))}
-                    <th className="border-b border-line" />
+                    <th />
                   </tr>
                 </thead>
                 <tbody>
                   {entries.map((entry) => {
                     if (entry.kind !== 'agent') return <window.FleetTree.GroupRow key={entry.key} node={entry} colSpan={11} onToggle={tree.toggle} />;
                     const r = entry.row;
-                    return <tr key={entry.key} data-agent-id={r.agent_id} className="border-b border-line/60 hover:bg-white/[0.02]">
+                    return <tr key={entry.key} data-agent-id={r.agent_id} className="border-b border-line hover:bg-white/[0.02] [.light_&]:hover:bg-elevated">
                       <td className={cx('py-2 text-ink font-medium whitespace-nowrap', tree.mode === 'tree' ? (entry.depth === 3 ? 'ps-16 pe-4' : 'ps-12 pe-4') : 'px-4')}>
                         {canOpenDevice
                           ? <button type="button" data-open-device={r.agent_id} title={t('site.openDevice')} onClick={() => setOpenDevice(r.agent_id)}
@@ -427,12 +427,12 @@ function CatalogTab() {
           : (<>
             <div className="overflow-auto scroll-area max-h-[calc(100vh-260px)]">
               <table className="w-full text-[12.5px] border-collapse">
-                <thead className="sticky top-0 bg-elevated/95 backdrop-blur-sm text-left text-faint">
-                  <tr>{[t('patches.col.class'), t('patches.col.title'), t('devices.col.os'), 'KB', t('patches.col.devices'), t('patches.col.approval'), t('patches.col.reboot'), ''].map((h, i) => <th key={i} className="font-medium px-4 py-2.5 whitespace-nowrap border-b border-line">{h}</th>)}</tr>
+                <thead className="sticky top-0 z-10 bg-card [&_th]:shadow-[inset_0_-1px_0_var(--line)] text-left text-faint">
+                  <tr>{[t('patches.col.class'), t('patches.col.title'), t('devices.col.os'), 'KB', t('patches.col.devices'), t('patches.col.approval'), t('patches.col.reboot'), ''].map((h, i) => <th key={i} className="font-medium px-4 py-2.5 whitespace-nowrap">{h}</th>)}</tr>
                 </thead>
                 <tbody>
                   {pageRows.map((p) => (
-                    <tr key={p.id} className="border-b border-line/60 hover:bg-white/[0.02]">
+                    <tr key={p.id} className="border-b border-line hover:bg-white/[0.02] [.light_&]:hover:bg-elevated">
                       <td className="px-4 py-2"><ClassBadge c={p.classification} /></td>
                       <td className="px-4 py-2 text-ink max-w-[420px] truncate" title={p.title}>{p.title || p.identifier}</td>
                       <td className="px-4 py-2"><OsIcon os={p.os} /></td>

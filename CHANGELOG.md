@@ -14,6 +14,21 @@ tag.
   - Added a subtle, click-through top-center dark pill (`Remote session active`) on Windows, macOS, and Linux during active native technician desktop sessions, visible both locally and in the technician's stream.
   - Added global Admin settings under **Configuration → Remote access → Native** to display the technician's account username in the remote session chat (`remote.show_technician_name`) and upload a custom company PNG/JPEG logo (`PUT/GET/DELETE /api/config/remote-logo`, normalized to ≤ 64×64 PNG and cached by SHA-256 outside the macOS `.app` bundle, falling back to OpenRMM default).
 
+## [0.14.2] - 2026-12-16
+
+### Changed
+
+- **Dependencies updated.** Go modules: `golang.org/x/crypto` 0.61.0 and
+  `golang.org/x/text` 0.45.0; none of the code OpenRMM runs from them changed
+  ([#392](https://github.com/openrmm-project/openrmm/pull/392)). Console: the
+  Inter font 5.3.2, `postcss` 8.5.35, which builds it, and `ws` 8.23.2, used
+  only by its tests
+  ([#395](https://github.com/openrmm-project/openrmm/pull/395)). Documentation
+  site: Starlight 0.43.3, Astro 7.5.1 and the links validator 0.27.2, and
+  `semver` 7.8.6 in its lockfile, which fixes a regular expression denial of
+  service in range parsing (GHSA-rfgr-cjwv-66j6) that only the documentation
+  build reached ([#394](https://github.com/openrmm-project/openrmm/pull/394)).
+
 ### Fixed
 
 - **A page turned on Devices before the sites and groups loaded no longer
@@ -22,7 +37,59 @@ tag.
   the list again at page 1, as if the viewer had picked another view. Only a
   view the viewer picks does that now. The console smoke test answers sites
   and groups late to cover it; this was also why its list paging step failed
-  now and then in CI.
+  now and then in CI ([#397](https://github.com/openrmm-project/openrmm/pull/397)).
+- **The dark theme no longer draws near-white borders.** Palette border colours
+  with an opacity, such as `border-ok/25`, are left out of the build on purpose
+  and fell back to Tailwind's gray-200: a near-white line on the dark theme
+  around summary cards, status pills, badges and the assistant's prompt, and
+  between table rows. On the dark theme they now draw the theme's line colour,
+  or no border where the element's soft fill already shows its edge. The light
+  theme looks as before. Thanks to H4yuk for the contribution in
+  [#388](https://github.com/openrmm-project/openrmm/pull/388).
+- **Code blocks keep a dark line under their header on the light theme.** Code
+  blocks, the script editor and command output are dark in both themes, but the
+  line under their header followed the theme and drew a near-white stroke
+  across them on the light theme, as did the border of the dry-run badge
+  ([#388](https://github.com/openrmm-project/openrmm/pull/388)).
+- **Native controls follow the dark theme.** The console declared no
+  `color-scheme`, so on the dark theme the browser drew checkboxes and radio
+  buttons as bright white squares, date and time pickers with a black icon on a
+  dark field, and number spinners, open select lists and Firefox's scrollbars in
+  their light look ([#388](https://github.com/openrmm-project/openrmm/pull/388)).
+- **Grey fills show on the light theme.** Cards and the elevated fill were the
+  same white there, so the active item of the sidebar and of the assistant's
+  list, loading skeletons, the disk usage track, pills without a border and the
+  hover of ghost buttons and clickable cards could not be seen. That fill is now
+  a light grey on the light theme, while buttons, menus, tooltips and anything
+  with a border of its own stay white; the scrollbar no longer turns charcoal
+  under the pointer. The dark theme looks as before. Thanks to H4yuk for the
+  contribution in [#390](https://github.com/openrmm-project/openrmm/pull/390).
+- **Status colours are readable on the light theme.** Green, amber, blue and
+  red status text fell short of the 4.5:1 contrast WCAG AA asks of small text,
+  down to 2.6:1 for amber inside its own pill. Each is darkened just enough to
+  reach it on cards, on the page and inside its pill. The success button's text
+  turns white on the light theme to stay readable on the darker green, and
+  status text inside code blocks keeps the dark palette's bright colours
+  ([#390](https://github.com/openrmm-project/openrmm/pull/390)).
+- **Table rows, menu items and select options highlight under the pointer on
+  the light theme.** The compliance, catalog and report rows hovered with a 2%
+  white overlay, and menu items and select options with the card or page
+  colour, all white, or nearly, on the light theme's white cards and menus.
+  There they now take the grey fill
+  ([#390](https://github.com/openrmm-project/openrmm/pull/390)).
+- **Sticky table headers in Reports and Patches stay solid with a bottom line.**
+  Their `bg-elevated/95` class is left out of the build on purpose, so the
+  header had no background and blurred scrolling rows behind it in both themes,
+  and its bottom border scrolled away under `border-collapse`. The sticky
+  headers now paint the solid card colour with an inset divider line underneath
+  ([#390](https://github.com/openrmm-project/openrmm/pull/390)).
+
+### Upgrade notes
+
+- No database migration.
+- Update the agents to `0.14.2` (they self-update from `/dl/`). The agent
+  changes only in its version number and the `golang.org/x/text` update above,
+  and the native remote component is unchanged.
 
 ## [0.14.1] - 2026-12-14
 

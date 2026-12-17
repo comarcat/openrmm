@@ -49,8 +49,8 @@ function ScriptsScreen() {
         {paged.items.map((s) => (
           <button key={s.id} onClick={() => setEditing(s)} className="text-left rounded-2xl border border-line bg-card hover:border-line2 hover:bg-elevated/40 transition p-4 group">
             <div className="flex items-start justify-between gap-2 mb-2">
-              <div className="h-9 w-9 rounded-xl bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="script" size={17} /></div>
-              <span className="rounded-md bg-elevated border border-line text-[10.5px] text-muted px-1.5 py-0.5 mono">{s.shell}</span>
+              <div className="h-9 w-9 rounded-xl bg-raised border border-line flex items-center justify-center text-muted"><Icon name="script" size={17} /></div>
+              <span className="rounded-md bg-raised border border-line text-[10.5px] text-muted px-1.5 py-0.5 mono">{s.shell}</span>
             </div>
             <div className="text-[13.5px] font-semibold text-ink group-hover:text-brandhi transition-colors">{s.name}</div>
             <div className="text-[12px] text-muted mt-1 line-clamp-2 leading-snug">{s.description}</div>
@@ -348,7 +348,7 @@ function ScriptEditor({ script, onClose, categories = [] }) {
   return (
     <Drawer open onClose={onClose} width="max-w-[760px]">
       <div className="px-5 py-4 border-b border-line flex items-center gap-3">
-        <div className="h-9 w-9 rounded-xl bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="script" size={17} /></div>
+        <div className="h-9 w-9 rounded-xl bg-raised border border-line flex items-center justify-center text-muted"><Icon name="script" size={17} /></div>
         <div className="flex-1"><div className="text-[15px] font-semibold text-ink">{script ? script.name : t('scripts.new')}</div><div className="text-[12px] text-faint">{readOnly ? t('script.readOnly') : runBlocked && can('jobs.create') && !pending ? t('script.saveBeforeRun') : t('script.editing')}</div></div>
         {pending && !readOnly && <Button variant="primary" icon="check" onClick={() => setReviewing(true)}>{t('proposal.approve')}</Button>}
         {can('jobs.create') && script && !pending && <Button variant="secondary" icon="play" onClick={() => setRunOpen(true)} disabled={runBlocked} title={runBlocked ? t('script.saveBeforeRun') : undefined}>{t('script.runOnDevice')}</Button>}
@@ -376,7 +376,7 @@ function ScriptEditor({ script, onClose, categories = [] }) {
           <div className="text-[12px] text-muted">{t('vars.bindHint')}</div>
           {shell === 'cmd' && <div className="text-[12px] text-warn">{t('vars.cmdUnsupported')}</div>}
           {/* Chosen names stay visible above the picker, whatever the search hides. */}
-          <div aria-label={t('vars.selected')} className="flex flex-wrap gap-1.5">{variables.length === 0 ? <span className="text-[12px] text-faint">{t('vars.noneSelected')}</span> : variables.map((name) => <span key={name} className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated px-1.5 py-0.5 text-[11.5px]"><code>{name}</code>{!varsLocked && <button type="button" aria-label={t('action.remove') + ': ' + name} onClick={() => setVariables(variables.filter((value) => value !== name))} className="text-faint hover:text-ink">×</button>}</span>)}</div>
+          <div aria-label={t('vars.selected')} className="flex flex-wrap gap-1.5">{variables.length === 0 ? <span className="text-[12px] text-faint">{t('vars.noneSelected')}</span> : variables.map((name) => <span key={name} className="inline-flex items-center gap-1 rounded-md border border-line bg-raised px-1.5 py-0.5 text-[11.5px]"><code>{name}</code>{!varsLocked && <button type="button" aria-label={t('action.remove') + ': ' + name} onClick={() => setVariables(variables.filter((value) => value !== name))} className="text-faint hover:text-ink">×</button>}</span>)}</div>
           {availableVars.length > 0 && <>
             <Input value={varSearch} onChange={(e) => setVarSearch(e.target.value)} placeholder={t('vars.pickerSearch')} aria-label={t('vars.pickerSearch')} aria-controls="script-variable-picker" />
             <div className="text-[11.5px] text-faint" aria-live="polite">{t('vars.count', { shown: matchingVars.length, total: availableVars.length })}</div>
@@ -777,7 +777,7 @@ function PolicyDetail({ policy, onClose, onSaved }) {
     } catch (e) { toast.error(t('common.failed'), e.message); }
   };
   const sharedBadge = (item) => ((item.attachments || []).length > 1
-    ? <span className="rounded-md border border-line bg-elevated px-1.5 py-0.5 text-[10.5px] text-muted" title={(item.attachments || []).map((a) => a.name).filter(Boolean).join(', ')}>{t('attach.shared', { n: item.attachments.length })}</span>
+    ? <span className="rounded-md border border-line bg-raised px-1.5 py-0.5 text-[10.5px] text-muted" title={(item.attachments || []).map((a) => a.name).filter(Boolean).join(', ')}>{t('attach.shared', { n: item.attachments.length })}</span>
     : null);
 
   // Task updates go through PUT, so the server revalidates the whole schedule;
@@ -1149,7 +1149,7 @@ function ClientNode({ client, sites, groups, devices, sel, setSel, selDept, setS
           {sites.map((s) => {
             const siteDepts = (groups || []).filter((g) => g.site_id === s.id);
             return (
-              <div key={s.id} className="border-b border-line/60 last:border-0">
+              <div key={s.id} className="border-b border-line last:border-0">
                 <button onClick={() => { setSel(s.id); setSelDept && setSelDept(null); }} className={cx('w-full flex items-center gap-2.5 pl-10 pr-3.5 py-2.5 transition text-left', sel === s.id && !selDept ? 'bg-brandsoft' : 'hover:bg-elevated/40')}>
                   <Icon name="pin" size={13} className={sel === s.id && !selDept ? 'text-brandhi' : 'text-faint'} />
                   <span className={cx('flex-1 text-[12.5px]', sel === s.id && !selDept ? 'text-ink font-medium' : 'text-muted')}>{s.name}</span>
@@ -1224,7 +1224,7 @@ function EnrollCommands({ token, site }) {
   return (
     <div>
       <div className="flex items-center justify-between mb-2 gap-2">
-        <div className="inline-flex rounded-lg border border-line bg-elevated p-0.5">
+        <div className="inline-flex rounded-lg border border-line bg-raised p-0.5">
           {OSES.map((o) => (
             <button key={o.v} onClick={() => setOs(o.v)}
               className={cx('px-3 h-7 rounded-md text-[12px] font-medium transition-colors', os === o.v ? 'bg-card text-ink shadow-xs' : 'text-faint hover:text-muted')}>{o.l}</button>
@@ -1244,7 +1244,7 @@ function EnrollCommands({ token, site }) {
       {os === 'macos' && adhocOffered && (
         <div className="mt-3">
           <div className="text-[11.5px] text-muted mb-1.5">{t('enroll.bundle')}</div>
-          <div className="inline-flex rounded-lg border border-line bg-elevated p-0.5">
+          <div className="inline-flex rounded-lg border border-line bg-raised p-0.5">
             {[{ v: 'signed', l: t('enroll.signed') }, { v: 'adhoc', l: t('enroll.adhoc') }].map((o) => (
               <button key={o.v} onClick={() => setMacBundle(o.v)}
                 className={cx('px-3 h-7 rounded-md text-[12px] font-medium transition-colors', macBundle === o.v ? 'bg-card text-ink shadow-xs' : 'text-faint hover:text-muted')}>{o.l}</button>
@@ -1432,7 +1432,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
     <Modal open={routing} onClose={() => setRouting(false)} width="max-w-xl"><div className="p-5 space-y-4"><div className="flex items-center justify-between"><h2 className="font-semibold">{t('routing.title')} · {site.name}</h2><Button variant="ghost" onClick={() => setRouting(false)}>{t('action.close')}</Button></div>{routing && <window.NotificationRoutingPanel key={'site:' + site.id} scopeType="site" scopeId={site.id} />}</div></Modal>
     <Card className="p-5">
       <div className="flex items-start gap-3 mb-4">
-        <div className="h-10 w-10 rounded-xl bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="pin" size={19} /></div>
+        <div className="h-10 w-10 rounded-xl bg-raised border border-line flex items-center justify-center text-muted"><Icon name="pin" size={19} /></div>
         <div className="flex-1 min-w-0">
           {renaming
             ? <div className="flex items-center gap-2"><Input value={rename} onChange={(e) => setRename(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') saveRename(); if (e.key === 'Escape') setRenaming(false); }} className="h-8" autoFocus /><Button size="sm" variant="primary" onClick={saveRename}>{t('action.save')}</Button><Button size="sm" variant="ghost" onClick={() => setRenaming(false)}>{t('action.cancel')}</Button></div>
@@ -1713,7 +1713,7 @@ function APITokensPanel() {
             <tbody className="divide-y divide-line">
               {tokens.map((tok) => (
                 <tr key={tok.id} className="hover:bg-elevated/40 transition">
-                  <td className="px-4 py-3"><div className="flex items-center gap-2.5"><div className="h-7 w-7 rounded-lg bg-elevated border border-line flex items-center justify-center text-faint"><Icon name="key" size={14} /></div><span className="text-[13px] text-ink font-medium">{tok.name || <span className="text-faint">{t('tok.unnamed')}</span>}</span></div></td>
+                  <td className="px-4 py-3"><div className="flex items-center gap-2.5"><div className="h-7 w-7 rounded-lg bg-raised border border-line flex items-center justify-center text-faint"><Icon name="key" size={14} /></div><span className="text-[13px] text-ink font-medium">{tok.name || <span className="text-faint">{t('tok.unnamed')}</span>}</span></div></td>
                   <td className="px-3 py-3"><RoleBadge role={tok.role} /></td>
                   <td className="px-3 py-3 text-[12px] text-muted tabular">{fmtTime(tok.created_at)}</td>
                   <td className="px-3 py-3 text-[12px]">{expLabel(tok)}</td>
@@ -2083,7 +2083,7 @@ function TwoFactorCard() {
             <div className="rounded-xl border border-line bg-white p-2 shrink-0" ref={qrRef} />
             <div className="min-w-0 flex-1">
               <div className="text-[12px] text-muted mb-1">{t('tfa.step1')}</div>
-              <div className="flex items-center gap-2 rounded-lg border border-line bg-elevated px-2.5 py-1.5"><span className="text-[12.5px] mono text-ink break-all flex-1">{String(setup.secret || '').replace(/(.{4})(?=.)/g, '$1 ')}</span><CopyButton value={setup.secret} size="sm" variant="ghost" /></div>
+              <div className="flex items-center gap-2 rounded-lg border border-line bg-raised px-2.5 py-1.5"><span className="text-[12.5px] mono text-ink break-all flex-1">{String(setup.secret || '').replace(/(.{4})(?=.)/g, '$1 ')}</span><CopyButton value={setup.secret} size="sm" variant="ghost" /></div>
               <div className="text-[11px] text-faint mt-1.5">{t('tfa.issuer')}</div>
             </div>
           </div>
@@ -2611,7 +2611,7 @@ function RoleEditor({ role, roles, permissions, onClose }) {
   return (
     <Drawer open onClose={onClose} width="max-w-[760px]">
       <div className="px-5 py-4 border-b border-line flex items-center gap-3">
-        <div className="h-9 w-9 rounded-xl bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="shield" size={17} /></div>
+        <div className="h-9 w-9 rounded-xl bg-raised border border-line flex items-center justify-center text-muted"><Icon name="shield" size={17} /></div>
         <div className="flex-1"><div className="text-[15px] font-semibold text-ink">{isNew ? t('roles.new') : role.name}</div><div className="text-[12px] text-faint">{readOnly ? t('roles.systemRole') : t('roles.customRole')}</div></div>
         <button onClick={onClose} className="text-faint hover:text-ink p-1"><Icon name="close" size={18} /></button>
       </div>
@@ -2821,7 +2821,7 @@ function ScopePicker({ scopes, setScopes, mode, setMode }) {
 }
 
 function ConfigItem({ label, value, mono }) {
-  return <div className="flex items-center justify-between py-2.5 border-b border-line/60 last:border-0"><span className="text-[12.5px] text-muted">{label}</span><span className={cx('text-[12.5px] text-ink font-medium', mono && 'mono')}>{value}</span></div>;
+  return <div className="flex items-center justify-between py-2.5 border-b border-line last:border-0"><span className="text-[12.5px] text-muted">{label}</span><span className={cx('text-[12.5px] text-ink font-medium', mono && 'mono')}>{value}</span></div>;
 }
 // RustDesk can be the default only while it is on: the server refuses the
 // combination, since every session started without a provider would fail.
@@ -2919,7 +2919,7 @@ function RemoteProviderSettings({ form, onChange, remote, canManage }) {
   };
   return (
     <Card className="p-4 md:col-span-2">
-      <div className="flex items-center gap-2 mb-4"><div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="remote" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.remote')}</div></div>
+      <div className="flex items-center gap-2 mb-4"><div className="h-8 w-8 rounded-lg bg-raised border border-line flex items-center justify-center text-muted"><Icon name="remote" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.remote')}</div></div>
       <div role="tablist" aria-label={t('cfg.remote')} className="grid grid-cols-2 sm:grid-cols-4 gap-1 rounded-xl border border-line bg-elevated/50 p-1 mb-4">
         {tabs.map((item) => <button key={item.key} type="button" role="tab" id={'remote-config-tab-' + item.key} aria-controls={'remote-config-panel-' + item.key} aria-selected={tab === item.key} tabIndex={tab === item.key ? 0 : -1} onClick={() => setTab(item.key)} onKeyDown={navigate} className={cx('rounded-lg px-3 py-2 text-[12.5px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand', tab === item.key ? 'bg-card text-brandhi shadow-xs' : 'text-muted hover:text-ink hover:bg-card/50')}>{item.label}</button>)}
       </div>
@@ -3018,7 +3018,7 @@ function ConfigPanel() {
         </div>
       </Card>
       <Card className="p-4">
-        <div className="flex items-center gap-2 mb-3"><div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="play" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.jobs')}</div></div>
+        <div className="flex items-center gap-2 mb-3"><div className="h-8 w-8 rounded-lg bg-raised border border-line flex items-center justify-center text-muted"><Icon name="play" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.jobs')}</div></div>
         <Field label={t('cfg.unapprovedJobs')} hint={t('cfg.unapprovedJobsHint')}><Select value={form.allow_unapproved ? 'on' : 'off'} disabled={!can('settings.manage')} onChange={(e) => set('allow_unapproved', e.target.value === 'on')}><option value="off">{t('cfg.disabled')}</option><option value="on">{t('cfg.enabled')}</option></Select></Field>
         {form.allow_unapproved && <div className="mt-3 flex items-start gap-2 rounded-xl border border-bad/25 bg-badsoft px-3 py-2.5 text-[12px] text-ink"><Icon name="info" size={14} className="mt-0.5 shrink-0 text-bad" />{t('cfg.unapprovedJobsWarn')}</div>}
       </Card>
@@ -3026,12 +3026,12 @@ function ConfigPanel() {
           networks a name the network gives it) or the Computer Name set on
           the Mac. */}
       {c.devices && <Card className="p-4">
-        <div className="flex items-center gap-2 mb-3"><div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="devices" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.devices')}</div></div>
+        <div className="flex items-center gap-2 mb-3"><div className="h-8 w-8 rounded-lg bg-raised border border-line flex items-center justify-center text-muted"><Icon name="devices" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.devices')}</div></div>
         <Field label={t('cfg.macosName')} hint={t('cfg.macosNameHint')}><Select value={form.macos_name} disabled={!can('settings.manage')} onChange={(e) => set('macos_name', e.target.value)}><option value="hostname">{t('cfg.macosNameHostname')}</option><option value="computer_name">{t('cfg.macosNameComputer')}</option></Select></Field>
       </Card>}
       <RemoteProviderSettings form={form} onChange={set} remote={c.remote} canManage={can('settings.manage')} />
       <Card className="p-4 md:col-span-2">
-        <div className="flex items-center gap-2 mb-3"><div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="shield" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.server')}</div></div>
+        <div className="flex items-center gap-2 mb-3"><div className="h-8 w-8 rounded-lg bg-raised border border-line flex items-center justify-center text-muted"><Icon name="shield" size={15} /></div><div className="text-[13px] font-semibold text-ink">{t('cfg.server')}</div></div>
         <ConfigItem label={t('cfg.version')} value={c.server.version} mono /><ConfigItem label={t('cfg.agentsUrl')} value={c.server.base_url} mono />
         <div className="flex items-center justify-between gap-3 mt-4">
           <div className="text-[11.5px] text-faint flex items-center gap-1.5"><Icon name="info" size={13} />{t('cfg.secretsNote')}</div>
@@ -3079,7 +3079,7 @@ function SupportPanel() {
   return (
     <Card className="p-4 max-w-2xl">
       <div className="flex items-center gap-2 mb-3">
-        <div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="info" size={15} /></div>
+        <div className="h-8 w-8 rounded-lg bg-raised border border-line flex items-center justify-center text-muted"><Icon name="info" size={15} /></div>
         <div className="text-[13px] font-semibold text-ink">{t('support.title')}</div>
         {st && <span className="ml-auto"><StatusPill status={st.status === 'active' ? 'online' : st.status === 'ending' ? 'warning' : 'offline'} label={t('support.status.' + st.status)} size="sm" /></span>}
       </div>
@@ -3275,7 +3275,7 @@ function SMTPProfilePanel() {
       }
       <Card className="p-4">
         <div className="flex items-center gap-2 mb-3">
-          <div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="send" size={15} /></div>
+          <div className="h-8 w-8 rounded-lg bg-raised border border-line flex items-center justify-center text-muted"><Icon name="send" size={15} /></div>
           <div className="text-[13px] font-semibold text-ink">{t('mail.server')}</div>
           <span className="ml-auto"><StatusPill status={c.enabled || viaService ? 'online' : 'warning'} label={c.enabled ? t('cfg.configured') : viaService ? t('mail.serviceActive') : t('mail.notConfigured')} size="sm" /></span>
         </div>
@@ -3302,7 +3302,7 @@ function SMTPProfilePanel() {
 
       <Card className="p-4">
         <div className="flex items-center gap-2 mb-3">
-          <div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="user" size={15} /></div>
+          <div className="h-8 w-8 rounded-lg bg-raised border border-line flex items-center justify-center text-muted"><Icon name="user" size={15} /></div>
           <div className="text-[13px] font-semibold text-ink">{t('mail.sender')}</div>
         </div>
         <div className="space-y-3">
@@ -3319,7 +3319,7 @@ function SMTPProfilePanel() {
 
       <Card className="p-4 md:col-span-2">
         <div className="flex items-center gap-2 mb-3">
-          <div className="h-8 w-8 rounded-lg bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="bell" size={15} /></div>
+          <div className="h-8 w-8 rounded-lg bg-raised border border-line flex items-center justify-center text-muted"><Icon name="bell" size={15} /></div>
           <div className="text-[13px] font-semibold text-ink">{t('mail.test')}</div>
         </div>
         <div className="flex items-end gap-2 flex-wrap">

@@ -213,7 +213,7 @@ function JobCard({ job, device, defaultOpen, focused }) {
   return (
     <Card ref={ref} className={cx('overflow-hidden transition-all', isAwaiting && 'border-warn/30', focused && 'ring-2 ring-brand/40')}>
       <div className="flex items-start gap-3 p-4">
-        <div className={cx('h-9 w-9 rounded-xl flex items-center justify-center shrink-0 border', ai ? 'bg-brandsoft border-brand/30 text-brandhi' : 'bg-elevated border-line text-muted')}>
+        <div className={cx('h-9 w-9 rounded-xl flex items-center justify-center shrink-0 border', ai ? 'bg-brandsoft border-brand/30 text-brandhi' : 'bg-raised border-line text-muted')}>
           <Icon name={ai ? 'sparkle' : 'terminal'} size={17} />
         </div>
         <div className="min-w-0 flex-1">
@@ -316,13 +316,13 @@ function BatchCard({ jobs, devMap, defaultOpen }) {
   return (
     <Card className={cx('overflow-hidden transition-all', isAwaiting && 'border-warn/30')}>
       <div className="flex items-start gap-3 p-4">
-        <div className={cx('h-9 w-9 rounded-xl flex items-center justify-center shrink-0 border', ai ? 'bg-brandsoft border-brand/30 text-brandhi' : 'bg-elevated border-line text-muted')}>
+        <div className={cx('h-9 w-9 rounded-xl flex items-center justify-center shrink-0 border', ai ? 'bg-brandsoft border-brand/30 text-brandhi' : 'bg-raised border-line text-muted')}>
           <Icon name="devices" size={17} />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-[14px] font-semibold text-ink">{head.description || t('jobs.bulkDeployment')}</span>
-            <span className="inline-flex items-center gap-1 rounded-md bg-elevated border border-line text-muted px-1.5 py-0.5 text-[10px] font-semibold">{t('jobs.bulkN', { devices: tn('bulk.devices', jobs.length) })}</span>
+            <span className="inline-flex items-center gap-1 rounded-md bg-raised border border-line text-muted px-1.5 py-0.5 text-[10px] font-semibold">{t('jobs.bulkN', { devices: tn('bulk.devices', jobs.length) })}</span>
             {ai && <span className="inline-flex items-center gap-1 rounded-md bg-brandsoft border border-brand/25 text-brandhi px-1.5 py-0.5 text-[10px] font-semibold">{t('jobs.aiProposed')}</span>}
             {destructive && isAwaiting && <span className="inline-flex items-center gap-1 rounded-md bg-badsoft border border-bad/25 text-bad px-1.5 py-0.5 text-[10px] font-semibold"><Icon name="alert" size={10} />{t('jobs.destructive')}</span>}
           </div>
@@ -672,7 +672,7 @@ function JobVariables({ names, oneOff }) {
   return (
     <div className="rounded-lg border border-line bg-elevated/40 px-3 py-2 text-[12px]" data-job="variables">
       <div className="text-faint mb-1">{t('jobs.variables')}</div>
-      <div className="flex flex-wrap gap-1.5">{names.map((name) => <code key={name} className="rounded-md border border-line bg-elevated px-1.5 py-0.5 text-[11.5px] text-ink">{name}</code>)}</div>
+      <div className="flex flex-wrap gap-1.5">{names.map((name) => <code key={name} className="rounded-md border border-line bg-raised px-1.5 py-0.5 text-[11.5px] text-ink">{name}</code>)}</div>
       {oneOff && <div className="text-warn mt-1.5 flex items-start gap-1.5" data-job="one-off"><Icon name="alert" size={12} className="mt-0.5 shrink-0" />{t('jobs.variablesOneOff')}</div>}
       <div className="text-faint mt-1">{t('jobs.variablesHint')}</div>
     </div>

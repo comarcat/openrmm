@@ -124,7 +124,7 @@ function RebootStatusBadge({ device }) {
   const view = rebootPresentation(device);
   const label = view.lastKnown ? 'reboot.lastKnownRequired' : 'reboot.state.' + view.state;
   const tooltip = [device.reboot_reason, device.reboot_checked_at ? t('reboot.checked', { when: timeAgo(device.reboot_checked_at) }) : t('reboot.neverChecked')].filter(Boolean).join(' · ');
-  return <span title={tooltip} className={cx('inline-flex rounded-md border px-2 py-0.5 text-[11px]', view.state === 'required' ? 'text-warn border-warn/25 bg-warnsoft' : view.state === 'not_required' ? 'text-ok border-ok/25 bg-oksoft' : 'text-faint border-line bg-elevated')}>{t(label)}</span>;
+  return <span title={tooltip} className={cx('inline-flex rounded-md border px-2 py-0.5 text-[11px]', view.state === 'required' ? 'text-warn border-warn/25 bg-warnsoft' : view.state === 'not_required' ? 'text-ok border-ok/25 bg-oksoft' : 'text-faint border-line bg-raised')}>{t(label)}</span>;
 }
 
 function RebootDetails({ device }) {
@@ -348,7 +348,7 @@ function DevicesScreen({ navigate }) {
                 {shows('site') && <td className="px-3 py-3 hidden md:table-cell text-[12.5px] text-muted">{siteName(d.site_id)}</td>}
                 {shows('department') && <td className="px-3 py-3 hidden md:table-cell text-[12.5px] text-muted truncate max-w-[180px]">{departmentName(d.group_id)}</td>}
                 {shows('tags') && <td className="px-3 py-3 hidden lg:table-cell">
-                  <div className="flex gap-1 flex-wrap max-w-[200px]">{d.tags.slice(0, 3).map((tag) => <span key={tag} className="rounded-md bg-elevated border border-line text-[10.5px] text-muted px-1.5 py-0.5">{tag}</span>)}</div>
+                  <div className="flex gap-1 flex-wrap max-w-[200px]">{d.tags.slice(0, 3).map((tag) => <span key={tag} className="rounded-md bg-raised border border-line text-[10.5px] text-muted px-1.5 py-0.5">{tag}</span>)}</div>
                 </td>}
                 {shows('last_boot') && <td className="px-3 py-3 hidden md:table-cell text-[12px] whitespace-nowrap"><LastBoot device={d} /></td>}
                 <td className="px-3 py-3"><StatusPill status={d.status} size="sm" /></td>
@@ -576,7 +576,7 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
               <div role="group" aria-label={t('deploy.source')} className="flex gap-1 p-0.5 bg-app rounded-lg border border-line2 w-fit">
                 {['text', 'library'].map((v) => (
                   <button key={v} type="button" aria-pressed={source === v} onClick={() => setSource(v)}
-                    className={cx('px-3 h-7 rounded-md text-[12px] font-medium transition', source === v ? 'bg-elevated text-ink shadow-sm' : 'text-muted hover:text-ink')}>{t('deploy.source.' + v)}</button>
+                    className={cx('px-3 h-7 rounded-md text-[12px] font-medium transition', source === v ? 'bg-raised text-ink shadow-sm' : 'text-muted hover:text-ink')}>{t('deploy.source.' + v)}</button>
                 ))}
               </div>
             )}
@@ -614,7 +614,7 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
             <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
           </div>
         </div>
-        <div className="flex items-center justify-between gap-3 pt-3 border-t border-line/60">
+        <div className="flex items-center justify-between gap-3 pt-3 border-t border-line">
           <div className="text-[11.5px] text-faint flex items-center gap-1.5 max-w-[60%]"><Icon name="shield" size={13} className="shrink-0" />{t('deploy.companyNote')}</div>
           <div className="flex gap-2">
             <Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button>
@@ -786,7 +786,7 @@ function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
         <>
           <div className="px-5 pt-4 pb-4 border-b border-line">
             <div className="flex items-start gap-3">
-              <div className="h-11 w-11 rounded-xl bg-elevated border border-line flex items-center justify-center text-muted shrink-0"><OsIcon os={d.os} size={22} /></div>
+              <div className="h-11 w-11 rounded-xl bg-raised border border-line flex items-center justify-center text-muted shrink-0"><OsIcon os={d.os} size={22} /></div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2.5">
                   <h2 className="text-[17px] font-semibold text-ink tracking-tight truncate">{d.hostname}</h2>
@@ -1231,7 +1231,7 @@ function ShareAccessModal({ open, onClose, device }) {
           <div className="text-[11px] uppercase tracking-wide text-faint font-semibold mb-1.5">{t('share.open')}</div>
           {shares.length === 0 && <div className="text-[12px] text-faint">{t('share.none')}</div>}
           {shares.map((s) => (
-            <div key={s.id} className="flex items-center gap-2 border-b border-line/50 py-1.5 text-[12px]">
+            <div key={s.id} className="flex items-center gap-2 border-b border-line py-1.5 text-[12px]">
               <span className="text-ink">{s.guest_name || tEnum('guest.mode', s.mode)}</span>
               <span className="text-[11px] px-1.5 py-0.5 rounded-sm bg-elevated text-muted">{tEnum('share.status', s.status)}</span>
               {!s.reusable && <span className="text-[11px] px-1.5 py-0.5 rounded-sm bg-elevated text-muted">{t('share.singleUse')}</span>}
@@ -1274,7 +1274,7 @@ function ThemeButton({ theme, onToggle, className }) {
   const label = theme === 'dark' ? t('app.lightMode') : t('app.darkMode');
   return (
     <button onClick={onToggle} title={label} aria-label={label}
-      className={cx('h-8 w-8 shrink-0 flex items-center justify-center rounded-lg border border-line2 bg-elevated text-muted hover:text-ink transition', className)}>
+      className={cx('h-8 w-8 shrink-0 flex items-center justify-center rounded-lg border border-line2 bg-raised text-muted hover:text-ink transition', className)}>
       <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
     </button>
   );
@@ -2084,7 +2084,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
   };
   return (
     <div ref={viewerRef} className="fixed inset-0 z-[80] bg-black flex flex-col">
-      <div className="flex items-center gap-2 px-2 sm:px-4 min-h-11 bg-elevated border-b border-line shrink-0 overflow-x-auto scroll-area">
+      <div className="flex items-center gap-2 px-2 sm:px-4 min-h-11 bg-raised border-b border-line shrink-0 overflow-x-auto scroll-area">
         <Icon name={filesOnly ? 'devices' : 'remote'} size={15} className="text-muted" />
         <span className="text-[13px] font-semibold text-ink whitespace-nowrap">{filesOnly ? t('viewer.fileTransferOn', { host: hostname }) : hostname}</span>
         <span className={cx('text-[11px] px-2 py-0.5 rounded-md', statusCls)}>{tEnum('viewer.status', status)}</span>
@@ -2152,7 +2152,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
               {fb.entries === null && <div className="p-6 text-center text-faint text-[12px]">{t('common.loading')}</div>}
               {fb.entries && fb.entries.length === 0 && <div className="p-6 text-center text-faint text-[12px]">{t('viewer.emptyFolder')}</div>}
               {fb.entries && fb.entries.map((en, i) => (
-                <div key={i} className={cx('flex items-center gap-2 px-3 py-1.5 border-b border-line/40', fbSel.includes(en.name) ? 'bg-brand/10' : 'hover:bg-elevated')}>
+                <div key={i} className={cx('flex items-center gap-2 px-3 py-1.5 border-b border-line', fbSel.includes(en.name) ? 'bg-brand/10' : 'hover:bg-elevated')}>
                   <input type="checkbox" checked={fbSel.includes(en.name)} onChange={() => toggleSel(en.name)} className="h-3.5 w-3.5 accent-brand shrink-0" />
                   <button onClick={() => en.dir ? browse(joinPath(fb.path, en.name)) : toggleSel(en.name)} onDoubleClick={() => !en.dir && downloadEntry(en.name)} className="flex items-center gap-2 flex-1 text-left min-w-0">
                     <Icon name={en.dir ? 'folder' : 'file'} size={14} className={en.dir ? 'text-brand' : 'text-faint'} />
@@ -2250,7 +2250,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
           <div ref={chatBoxRef} onScroll={(e) => { const el = e.currentTarget; chatStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; }} className="flex-1 overflow-y-auto p-3 space-y-2">
             {chat.length === 0 && <div className="text-[11.5px] text-faint">{isGuest ? t('guest.chatEmpty') : t('viewer.noMessages', { host: hostname })}</div>}
             {chat.map((m, i) => (
-              <div key={i} className={cx('text-[12px] max-w-[85%] rounded-lg px-2.5 py-1.5', m.from === 'self' ? 'ml-auto bg-brand text-white shadow-xs shadow-brand/20' : 'mr-auto bg-elevated text-ink border border-line2')}>
+              <div key={i} className={cx('text-[12px] max-w-[85%] rounded-lg px-2.5 py-1.5', m.from === 'self' ? 'ml-auto bg-brand text-white shadow-xs shadow-brand/20' : 'mr-auto bg-raised text-ink border border-line2')}>
                 <div className={cx('text-[10px] mb-0.5 font-semibold', m.from === 'self' ? 'text-white/75' : m.from === 'guest' ? 'text-warn' : m.from === 'tech' ? 'text-brandhi' : 'text-run')}>{chatLabel(m)}</div>{m.text}
               </div>
             ))}
@@ -2451,7 +2451,7 @@ function TerminalViewer({ deviceId, hostname, onClose }) {
   const statusCls = status === 'connected' ? 'bg-oksoft text-ok' : status === 'closed' ? 'bg-badsoft text-bad' : 'bg-warnsoft text-warn';
   return (
     <div className="fixed inset-0 z-[80] bg-[#0b0e14] flex flex-col">
-      <div className="flex items-center gap-2 px-2 sm:px-4 min-h-11 bg-elevated border-b border-line shrink-0 overflow-x-auto scroll-area">
+      <div className="flex items-center gap-2 px-2 sm:px-4 min-h-11 bg-raised border-b border-line shrink-0 overflow-x-auto scroll-area">
         <Icon name="terminal" size={15} className="text-muted" />
         <span className="text-[13px] font-semibold text-ink">{hostname}</span>
         <span className={cx('text-[11px] px-2 py-0.5 rounded-md', statusCls)}>{tEnum('viewer.status', status)}</span>
@@ -2497,7 +2497,7 @@ function InfoGrid({ rows }) {
   return (
     <div className="grid grid-cols-2 gap-x-6 gap-y-2.5">
       {rows.map(([k, v]) => (
-        <div key={k} className="flex items-center justify-between gap-3 border-b border-line/60 pb-2">
+        <div key={k} className="flex items-center justify-between gap-3 border-b border-line pb-2">
           <span className="text-[12px] text-faint">{k}</span>
           <span className={cx('text-[12.5px] text-ink font-medium text-right mono', String(v || '').includes('\n') ? 'whitespace-pre-line break-words' : 'truncate')}>{v}</span>
         </div>
@@ -2619,7 +2619,7 @@ function InstalledSoftware({ software }) {
         )}
       </div>
       <div className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5">
-        {shown.map((s, i) => <div key={i} className="flex items-center justify-between border-b border-line/60 pb-1.5"><span className="text-[12.5px] text-ink">{s.name}</span><span className="text-[11.5px] text-faint mono">{s.version}</span></div>)}
+        {shown.map((s, i) => <div key={i} className="flex items-center justify-between border-b border-line pb-1.5"><span className="text-[12.5px] text-ink">{s.name}</span><span className="text-[11.5px] text-faint mono">{s.version}</span></div>)}
       </div>
       {list.length === 0 && <div className="text-[12.5px] text-faint">{t('inv.noSoftware')}</div>}
       {list.length > 0 && !matching.length && <div className="text-[12.5px] text-faint">{t('inv.nothingMatches', { q })}</div>}
@@ -2915,7 +2915,7 @@ function RunScriptForm({ device, onCreated }) {
             : <div className="space-y-2" data-run="variables">
                 <div aria-label={t('vars.selected')} className="flex flex-wrap gap-1.5">{vars.length === 0
                   ? <span className="text-[12px] text-faint">{t('vars.noneSelected')}</span>
-                  : vars.map((name) => <span key={name} className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated px-1.5 py-0.5 text-[11.5px]"><code>{name}</code><button type="button" aria-label={t('action.remove') + ': ' + name} onClick={() => setVars((v) => v.filter((x) => x !== name))} className="text-faint hover:text-ink">×</button></span>)}</div>
+                  : vars.map((name) => <span key={name} className="inline-flex items-center gap-1 rounded-md border border-line bg-raised px-1.5 py-0.5 text-[11.5px]"><code>{name}</code><button type="button" aria-label={t('action.remove') + ': ' + name} onClick={() => setVars((v) => v.filter((x) => x !== name))} className="text-faint hover:text-ink">×</button></span>)}</div>
                 <Combobox value="" onChange={(name) => name && setVars((v) => (v.includes(name) ? v : [...v, name]))} options={pickable} placeholder={t('run.addVariable')} />
               </div>}
         </Field>

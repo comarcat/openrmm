@@ -70,7 +70,7 @@ function Dropdown({ trigger, children, align = 'right', width = 'w-52' }) {
       <div onClick={() => { if (!open) locate(); setOpen((o) => !o); }}>{trigger}</div>
       {open && place && (
         <div style={{ position: 'fixed', top: place.top, bottom: place.bottom, left: place.left, right: place.right, maxHeight: place.maxHeight }}
-          className={cx('z-50 overflow-y-auto scroll-area rounded-xl border border-line2 bg-elevated shadow-2xl shadow-black/40 py-1 animate-scale-in', width)}
+          className={cx('z-50 overflow-y-auto scroll-area rounded-xl border border-line2 bg-raised shadow-2xl shadow-black/40 py-1 animate-scale-in', width)}
           onClick={() => setOpen(false)}>
           {children}
         </div>
@@ -80,7 +80,7 @@ function Dropdown({ trigger, children, align = 'right', width = 'w-52' }) {
 }
 function MenuItem({ icon, children, onClick, danger, disabled, hint }) {
   return (
-    <button disabled={disabled} onClick={onClick} className={cx('w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-left transition disabled:opacity-40 disabled:pointer-events-none', danger ? 'text-bad hover:bg-bad/10' : 'text-muted hover:text-ink hover:bg-card')}>
+    <button disabled={disabled} onClick={onClick} className={cx('w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-left transition disabled:opacity-40 disabled:pointer-events-none [.light_&]:hover:bg-elevated', danger ? 'text-bad hover:bg-bad/10' : 'text-muted hover:text-ink hover:bg-card')}>
       {icon && <Icon name={icon} size={15} className="shrink-0" />}<span className="flex-1">{children}</span>
       {hint && <span className="text-[11px] text-faint">{hint}</span>}
     </button>
@@ -171,7 +171,7 @@ function DashboardScreen({ navigate }) {
           <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-faint">{t('dash.showPanels')}</div>
           {customizable.map((w) => (
             <button key={w.id} onClick={(e) => { e.stopPropagation(); toggleWidget(w.id); }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-left text-muted hover:text-ink hover:bg-card transition">
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-[13px] text-left text-muted hover:text-ink hover:bg-card [.light_&]:hover:bg-elevated transition">
               <span className={cx('h-4 w-4 rounded-sm border flex items-center justify-center shrink-0', show(w.id) ? 'bg-brand border-brand text-white' : 'border-line2')}>
                 {show(w.id) && <Icon name="check" size={12} />}
               </span>
@@ -314,7 +314,7 @@ function ActivityRow({ entry }) {
   const desc = detail.description || detail.message || detail.reason || detail.check || detail.host || detail.hostname || detail.name || '';
   return (
     <div className="flex items-start gap-3 px-2.5 py-2 rounded-lg hover:bg-elevated/40 transition">
-      <div className={cx('mt-0.5 h-6 w-6 rounded-lg bg-elevated border border-line flex items-center justify-center shrink-0', m.c)}><Icon name={m.icon} size={13} /></div>
+      <div className={cx('mt-0.5 h-6 w-6 rounded-lg bg-raised border border-line flex items-center justify-center shrink-0', m.c)}><Icon name={m.icon} size={13} /></div>
       <div className="min-w-0 flex-1">
         <div className="text-[12.5px] text-ink">
           <span className={cx('font-medium', ai && 'text-brandhi')}>{ai ? t('dash.widget.ai') : entry.actor}</span>

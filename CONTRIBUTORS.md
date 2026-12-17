@@ -18,3 +18,5 @@ e-mail address out: this file is public.
 - Kevin Zimmermann (GitHub: @Kevin-Nexio) — signed 2026-11-20
 
 - Ryan Grimes (GitHub: @ryantgrimes) — signed 2026-11-27
+
+- H4yuk (GitHub: @H4yuk) — signed 2026-12-14

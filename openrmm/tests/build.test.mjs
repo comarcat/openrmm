@@ -81,7 +81,7 @@ test('native remote viewer exposes operator display controls and distinct chat r
   }
   assert.match(devices, /t: 'mon', id/);
   assert.match(devices, /bg-brand text-white/);
-  assert.match(devices, /bg-elevated text-ink border border-line2/);
+  assert.match(devices, /bg-raised text-ink border border-line2/);
 });
 
 test('bearer session is not persisted in localStorage', async () => {

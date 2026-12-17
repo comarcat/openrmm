@@ -17,13 +17,15 @@
    a background stayed transparent). Tailwind 4 can render them, which would
    change how the console looks; this upgrade is meant to change nothing
    visible, so they stay off. Turning them on is a deliberate visual change
-   for its own pull request: delete this rule and review every screen. */
+   for its own pull request: delete this rule and review every screen.
+   The border colours among them get a dark-theme rule of their own: see
+   "Tinted borders" below. */
 @source not inline("bg-bad/15 bg-bad/20 bg-brand/10 bg-brand/15 bg-brand/5 bg-brandhi/10 bg-brandhi/70 bg-brandsoft/30 bg-brandsoft/40");
 @source not inline("bg-elevated/30 bg-elevated/40 bg-elevated/50 bg-elevated/60 bg-elevated/95 bg-panel/70");
 @source not inline("bg-warn/10 bg-warn/20 bg-warn/[0.03] bg-warn/[0.04] odd:bg-card/40");
 @source not inline("hover:bg-bad/10 hover:bg-bad/25 hover:bg-card/50 hover:bg-elevated/30 hover:bg-elevated/40 hover:bg-elevated/50 hover:bg-elevated/60");
 @source not inline("border-bad/25 border-bad/30 border-brand/25 border-brand/30 border-brand/40 border-brandhi/40");
-@source not inline("border-line/40 border-line/50 border-line/60 border-ok/20 border-ok/25 border-run/20 border-run/25");
+@source not inline("border-ok/20 border-ok/25 border-run/20 border-run/25");
 @source not inline("border-warn/25 border-warn/30 border-warn/35 border-warn/40");
 @source not inline("ring-brand/40 focus:ring-brand/25 focus-within:ring-brand/25 focus-visible:ring-brand/60");
 @source not inline("shadow-brand/20 shadow-brand/30 shadow-ok/30 text-brandhi/70 text-faint/70");
@@ -42,6 +44,7 @@
   --color-panel: var(--panel);
   --color-card: var(--card);
   --color-elevated: var(--elevated);
+  --color-raised: var(--raised);
   --color-line: var(--line);
   --color-line2: var(--line2);
   --color-ink: var(--ink);
@@ -51,6 +54,7 @@
   --color-brandhi: var(--brandhi);
   --color-brandsoft: var(--brandsoft);
   --color-ok: var(--ok);
+  --color-onok: var(--onok);
   --color-oksoft: var(--oksoft);
   --color-warn: var(--warn);
   --color-warnsoft: var(--warnsoft);
@@ -143,9 +147,16 @@
     --app: #0a0b0d;
     --panel: #0e1014;
     --card: #15161b;
+    /* Two roles share the elevated step on this theme: a fill that only its
+       colour sets apart (a hover, the active item, a pill without a border,
+       a skeleton, a track) and a surface with an edge of its own, a border or
+       a shadow (a menu, a list, a tooltip, a button, an icon box, a bordered
+       chip, a toolbar). The light theme splits them: see html.light below. */
     --elevated: #1c1e25;
+    --raised: var(--elevated);
     --line: #24262f;
     --line2: #323542;
+    --thumbhover: #3a3e49;
     --ink: #e7e8ec;
     --muted: #9396a1;
     --faint: #62656f;
@@ -153,6 +164,7 @@
     --brandhi: #818cf8;
     --brandsoft: rgba(99, 102, 241, .14);
     --ok: #34d399;
+    --onok: #04130c;
     --oksoft: rgba(52, 211, 153, .13);
     --warn: #fbbf24;
     --warnsoft: rgba(251, 191, 36, .13);
@@ -167,9 +179,16 @@
     --app: #f6f7f9;
     --panel: #ffffff;
     --card: #ffffff;
-    --elevated: #ffffff;
+    /* Cards and panels are white here, so an elevated fill as white as them
+       vanished: the sidebar's active item, skeletons, the disk usage track,
+       pills without a border and hovers. It takes a grey step instead, while
+       a raised surface, which its border or shadow already shows, stays
+       white as it always was. */
+    --elevated: #eef0f3;
+    --raised: #ffffff;
     --line: #e6e8ec;
     --line2: #d3d6dd;
+    --thumbhover: #bcc1c9;
     --ink: #14161a;
     --muted: #5b606b;
     --faint: #8b909b;
@@ -178,18 +197,57 @@
     --warnsoft: rgba(202, 138, 4, .13);
     --runsoft: rgba(37, 99, 235, .12);
     --badsoft: rgba(220, 38, 38, .10);
-    --ok: #0f9d6e;
-    --warn: #ca8a04;
-    --run: #2563eb;
-    --bad: #dc2626;
+    /* Dark enough for text: 4.5:1 (WCAG AA) on a card, on the page, on an
+       elevated fill and inside their own soft pills on a card or the page,
+       darkened no further than that. The soft fills keep the hue they had. A
+       solid ok fill is too dark for the success button's dark text, so it
+       takes white there. */
+    --ok: #0b7652;
+    --onok: #ffffff;
+    --warn: #8b5f03;
+    --run: #225cdb;
+    --bad: #c62222;
   }
+
+  /* Native controls (checkboxes, radios, the date and time pickers, number
+     spinners, a select's list, Firefox's scrollbars) are drawn by the browser
+     from color-scheme, not from the palette above: without one they keep
+     their light look on the dark theme, where an unchecked checkbox is a bright
+     white square. Light is the browser's own default, so the light theme
+     looks as it did. */
+  :root { color-scheme: dark; }
+  html.light { color-scheme: light; }
+
+  /* Tinted borders on the dark theme. Tailwind never generates these classes
+     (see "Dormant on purpose" above), so they take the gray-200 default of
+     the base layer: on the light theme a neutral line like any card's, which
+     it keeps, but a near-white one on the dark theme. There they draw the
+     dark theme's own line colour instead, so a card awaiting approval is
+     outlined like every other card, as it is on the light theme. The dark
+     palette is the default and html.light overrides it, hence :not(.light);
+     :where() holds the rule at a utility's specificity, so a hover colour
+     still wins. */
+  :where(html:not(.light)) .border-ok\/20, :where(html:not(.light)) .border-ok\/25,
+  :where(html:not(.light)) .border-run\/20, :where(html:not(.light)) .border-run\/25,
+  :where(html:not(.light)) .border-warn\/25, :where(html:not(.light)) .border-warn\/30,
+  :where(html:not(.light)) .border-warn\/35, :where(html:not(.light)) .border-warn\/40,
+  :where(html:not(.light)) .border-bad\/25, :where(html:not(.light)) .border-bad\/30,
+  :where(html:not(.light)) .border-brand\/25, :where(html:not(.light)) .border-brand\/30,
+  :where(html:not(.light)) .border-brand\/40, :where(html:not(.light)) .border-brandhi\/40 { border-color: var(--color-line); }
+  /* Where the element has a soft fill of its own (bg-oksoft, bg-warnsoft, ...),
+     the fill already shows its edge and the dark theme draws no border round
+     it: status pills, badges and summary cards read cleaner without one. The
+     line above stays where the border is the only edge there is, such as the
+     approval and review cards, whose fills are dormant classes and so render
+     transparent. Same specificity as the line, and later, so this wins. */
+  :where(html:not(.light)) :where(.bg-oksoft, .bg-warnsoft, .bg-badsoft, .bg-runsoft, .bg-brandsoft):is(.border-ok\/20, .border-ok\/25, .border-run\/20, .border-run\/25, .border-warn\/25, .border-warn\/30, .border-warn\/35, .border-warn\/40, .border-bad\/25, .border-bad\/30, .border-brand\/25, .border-brand\/30, .border-brand\/40, .border-brandhi\/40) { border-color: transparent; }
 
   * { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
   html, body, #root { height: 100%; }
   body { margin: 0; background: var(--app); color: var(--ink); font-family: 'Inter Variable', system-ui, sans-serif; font-feature-settings: 'cv11', 'ss01'; overflow: hidden; }
   ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 8px; border: 3px solid transparent; background-clip: padding-box; }
-  ::-webkit-scrollbar-thumb:hover { background: #3a3e49; background-clip: padding-box; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--thumbhover); background-clip: padding-box; }
   ::-webkit-scrollbar-track { background: transparent; }
   .scroll-area { scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
   textarea, input { font-family: inherit; }
