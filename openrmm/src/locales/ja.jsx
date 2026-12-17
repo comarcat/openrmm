@@ -2439,6 +2439,8 @@
   'cfg.remoteLogoTooLarge': '512 KB 以下の PNG または JPEG 画像を選択してください。',
   'approval.label': 'リモートアクセスに承認を必須にする',
   'approval.clientHint': 'ネイティブリモートデスクトップ接続時にログイン中ユーザーの承認を必須にします。サイト・部署・デバイスは個別上書きがない限り継承します。',
+  'approval.siteHint': 'このサイトについてクライアントのポリシーを上書きします。配下の部署およびデバイスは個別上書きがない限り継承します。',
+  'approval.deptHint': 'この部署についてサイトまたはクライアントのポリシーを上書きします。配下のデバイスは個別上書きがない限り継承します。',
   'approval.offDefault': 'オフ（既定）',
   'approval.required': '承認必須',
   'approval.notRequired': '不要',

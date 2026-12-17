@@ -2445,6 +2445,8 @@
   'cfg.remoteLogoTooLarge': 'Escolha uma imagem PNG ou JPEG de até 512 KB.',
   'approval.label': 'Exigir aprovação para acesso remoto',
   'approval.clientHint': 'Exige que o usuário conectado aprove sessões nativas de acesso remoto. Sites, departamentos e dispositivos herdam esta opção salvo exceção.',
+  'approval.siteHint': 'Sobrescreve a política do cliente para este site. Departamentos e dispositivos deste site herdam esta opção salvo exceção.',
+  'approval.deptHint': 'Sobrescreve a política do site ou do cliente para este departamento. Os dispositivos deste departamento herdam esta opção salvo exceção.',
   'approval.offDefault': 'Desativado (padrão)',
   'approval.required': 'Exigir aprovação',
   'approval.notRequired': 'Não exigir',

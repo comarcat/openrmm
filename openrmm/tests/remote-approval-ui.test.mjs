@@ -139,3 +139,22 @@ test('RemoteViewer wires consent_pending, consent_result, consent_cancel, and ag
   assert.match(devicesSrc, /if \(approvalBlockedRef\.current \|\| typing\(\)\) return;/);
   assert.match(devicesSrc, /clearReconnect\(\)/);
 });
+
+test('SiteDetail places remote approval in Site and Department 3-dots menus alongside Edit and Delete', () => {
+  const sitePanelSrc = rmm2Src.slice(
+    rmm2Src.indexOf('function SiteDetail('),
+    rmm2Src.indexOf('function DeviceMoveModal('),
+  );
+  // Site 3-dots menu opens for either clients.manage or devices.remote.approval and opens the site approval modal.
+  assert.match(sitePanelSrc, /data-routing-actions=\{'site:' \+ site\.id\}/);
+  assert.match(sitePanelSrc, /onClick=\{\(\) => setSiteApprovalOpen\(true\)\}>\{t\('approval\.label'\)\}<\/MenuItem>/);
+  assert.match(sitePanelSrc, /<Modal open=\{siteApprovalOpen\}[\s\S]*?<RemoteApprovalSelect scopeType="site"/);
+  // Department 3-dots menu contains remote approval, Edit, and Delete, opening the department approval modal.
+  assert.match(sitePanelSrc, /data-dept-actions=\{g\.id\}/);
+  assert.match(sitePanelSrc, /onClick=\{\(\) => setDeptApprovalId\(g\.id\)\}>\{t\('approval\.label'\)\}<\/MenuItem>/);
+  assert.match(sitePanelSrc, /onClick=\{\(\) => setRenamingDept\(\{ id: g\.id, name: g\.name, value: g\.name \}\)\}>\{t\('action\.edit'\)\}<\/MenuItem>/);
+  assert.match(sitePanelSrc, /onClick=\{\(\) => setConfirmDelDept\(g\)\}>\{t\('action\.delete'\)\}<\/MenuItem>/);
+  assert.match(sitePanelSrc, /<Modal open=\{!!approvalDept\}[\s\S]*?<RemoteApprovalSelect scopeType="group"/);
+  // No compact inline RemoteApprovalSelect remains on the site header or department rows.
+  assert.doesNotMatch(sitePanelSrc, /<RemoteApprovalSelect[^>]*\bcompact\b/);
+});

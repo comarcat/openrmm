@@ -1135,7 +1135,7 @@ function ClientNode({ client, sites, groups, devices, sel, setSel, selDept, setS
         </div>
         {!renaming && <span className="text-[11px] text-faint">{t('clients.devices', { n: clientCount(client.id) })}</span>}
         {(can('clients.manage') || can('devices.remote.approval')) && !renaming && (
-          <Dropdown align="right" width="w-56" trigger={<button data-routing-actions={'client:' + client.id} className="text-faint hover:text-ink p-1 rounded-lg hover:bg-elevated"><Icon name="dots" size={16} fill /></button>}>
+          <Dropdown align="right" width="w-60" trigger={<button data-routing-actions={'client:' + client.id} className="text-faint hover:text-ink p-1 rounded-lg hover:bg-elevated"><Icon name="dots" size={16} fill /></button>}>
             {can('devices.remote.approval') && <MenuItem icon="shield" onClick={() => setApprovalOpen(true)}>{t('approval.label')}</MenuItem>}
             {can('clients.manage') && can('alerts.manage') && <MenuItem icon="mail" onClick={() => setRouting(true)}>{t('routing.title')}</MenuItem>}
             {can('clients.manage') && <MenuItem icon="edit" onClick={() => { setRename(client.name); setRenaming(true); }}>{t('clients.rename')}</MenuItem>}
@@ -1310,6 +1310,8 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   const toast = useToast();
   const [enrollToken, setEnrollToken] = useState(null);
   const [routing, setRouting] = useState(false);
+  const [siteApprovalOpen, setSiteApprovalOpen] = useState(false);
+  const [deptApprovalId, setDeptApprovalId] = useState(null);
   const [busy, setBusy] = useState(false);
   const groupsQ = useQuery(['groups'], () => api.listGroups(), { invalidateOn: ['groups'] });
   const depts = (groupsQ.data?.groups || []).filter((g) => g.site_id === site.id);
@@ -1329,7 +1331,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   const [enrollDays, setEnrollDays] = useState('30');
   const [enrollMinted, setEnrollMinted] = useState(null); // the minted token's record: its bounds
   const [selected, setSelected] = useState(null); // device id -> open the full detail drawer (same as the Devices tab)
-  useEffect(() => { setRenaming(false); setRename(site.name); setCreatingDept(false); setNewDept(''); setRenamingDept(null); setEnrollDept(''); }, [site.id]);
+  useEffect(() => { setRenaming(false); setRename(site.name); setCreatingDept(false); setNewDept(''); setRenamingDept(null); setEnrollDept(''); setSiteApprovalOpen(false); setDeptApprovalId(null); }, [site.id]);
   // Clear a generated enrollment command when the selected site/department changes.
   useEffect(() => { setEnrollToken(null); setEnrollMinted(null); }, [site.id, focusDept]);
   // Move / delete of this site's devices, one or many: tick them, and the two
@@ -1427,30 +1429,30 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
       <span className="text-[11px] text-faint whitespace-nowrap">{timeAgo(d.last_seen)}</span>
     </div>
   );
+  const approvalDept = deptApprovalId ? depts.find((g) => g.id === deptApprovalId) || null : null;
+  const siteEffectiveApproval = site.remote_approval_required != null ? !!site.remote_approval_required : !!client?.remote_approval_required;
   return (
     <>
     <Modal open={routing} onClose={() => setRouting(false)} width="max-w-xl"><div className="p-5 space-y-4"><div className="flex items-center justify-between"><h2 className="font-semibold">{t('routing.title')} · {site.name}</h2><Button variant="ghost" onClick={() => setRouting(false)}>{t('action.close')}</Button></div>{routing && <window.NotificationRoutingPanel key={'site:' + site.id} scopeType="site" scopeId={site.id} />}</div></Modal>
+    <Modal open={siteApprovalOpen} onClose={() => setSiteApprovalOpen(false)} width="max-w-md"><div className="p-5 space-y-4"><div className="flex items-center justify-between"><h2 className="font-semibold">{t('approval.label')} · {site.name}</h2><Button variant="ghost" onClick={() => setSiteApprovalOpen(false)}>{t('action.close')}</Button></div><p className="text-[12.5px] text-muted">{t('approval.siteHint')}</p><Field label={t('approval.label')}><RemoteApprovalSelect scopeType="site" scopeId={site.id} value={site.remote_approval_required} inheritedEffective={!!client?.remote_approval_required} canEdit={can('devices.remote.approval')} onUpdated={() => setSiteApprovalOpen(false)} /></Field></div></Modal>
+    <Modal open={!!approvalDept} onClose={() => setDeptApprovalId(null)} width="max-w-md">{approvalDept && <div className="p-5 space-y-4"><div className="flex items-center justify-between"><h2 className="font-semibold">{t('approval.label')} · {approvalDept.name}</h2><Button variant="ghost" onClick={() => setDeptApprovalId(null)}>{t('action.close')}</Button></div><p className="text-[12.5px] text-muted">{t('approval.deptHint')}</p><Field label={t('approval.label')}><RemoteApprovalSelect scopeType="group" scopeId={approvalDept.id} value={approvalDept.remote_approval_required} inheritedEffective={siteEffectiveApproval} canEdit={can('devices.remote.approval')} onUpdated={() => setDeptApprovalId(null)} /></Field></div>}</Modal>
     <Card className="p-5">
       <div className="flex items-start gap-3 mb-4">
         <div className="h-10 w-10 rounded-xl bg-raised border border-line flex items-center justify-center text-muted"><Icon name="pin" size={19} /></div>
         <div className="flex-1 min-w-0">
           {renaming
             ? <div className="flex items-center gap-2"><Input value={rename} onChange={(e) => setRename(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') saveRename(); if (e.key === 'Escape') setRenaming(false); }} className="h-8" autoFocus /><Button size="sm" variant="primary" onClick={saveRename}>{t('action.save')}</Button><Button size="sm" variant="ghost" onClick={() => setRenaming(false)}>{t('action.cancel')}</Button></div>
-            : <h2 className="text-[16px] font-semibold text-ink truncate">{site.name}</h2>}
+            : <div className="flex items-center gap-2 min-w-0"><h2 className="text-[16px] font-semibold text-ink truncate">{site.name}</h2>{site.remote_approval_required === true && <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-warnsoft text-warn font-medium shrink-0">{t('approval.badgeRequired')}</span>}</div>}
           <div className="text-[12px] text-muted">{t('site.summary', { client: client?.name || '—', n: devices.length })}</div>
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-muted">
-            <Icon name="shield" size={13} className="text-faint" />
-            <span>{t('approval.label')}:</span>
-            <RemoteApprovalSelect scopeType="site" scopeId={site.id} value={site.remote_approval_required} inheritedEffective={!!client?.remote_approval_required} canEdit={can('devices.remote.approval')} compact />
-          </div>
         </div>
-        {can('clients.manage') && !renaming && (
-          <Dropdown align="right" width="w-52" trigger={<button data-routing-actions={'site:' + site.id} className="text-faint hover:text-ink p-1.5 -mr-1 rounded-lg hover:bg-elevated"><Icon name="dots" size={18} fill /></button>}>
-            {can('alerts.manage') && <MenuItem icon="mail" onClick={() => setRouting(true)}>{t('routing.title')}</MenuItem>}
-            <MenuItem icon="edit" onClick={() => { setRename(site.name); setRenaming(true); }}>{t('site.rename')}</MenuItem>
-            <MenuItem icon="building" onClick={() => setCreatingDept(true)}>{t('site.createDept')}</MenuItem>
-            <div className="my-1 border-t border-line" />
-            <MenuItem icon="trash" onClick={() => setConfirmDelSite(true)}>{t('site.delete')}</MenuItem>
+        {(can('clients.manage') || can('devices.remote.approval')) && !renaming && (
+          <Dropdown align="right" width="w-60" trigger={<button data-routing-actions={'site:' + site.id} className="text-faint hover:text-ink p-1.5 -mr-1 rounded-lg hover:bg-elevated"><Icon name="dots" size={18} fill /></button>}>
+            {can('devices.remote.approval') && <MenuItem icon="shield" onClick={() => setSiteApprovalOpen(true)}>{t('approval.label')}</MenuItem>}
+            {can('clients.manage') && can('alerts.manage') && <MenuItem icon="mail" onClick={() => setRouting(true)}>{t('routing.title')}</MenuItem>}
+            {can('clients.manage') && <MenuItem icon="edit" onClick={() => { setRename(site.name); setRenaming(true); }}>{t('site.rename')}</MenuItem>}
+            {can('clients.manage') && <MenuItem icon="building" onClick={() => setCreatingDept(true)}>{t('site.createDept')}</MenuItem>}
+            {can('clients.manage') && <div className="my-1 border-t border-line" />}
+            {can('clients.manage') && <MenuItem icon="trash" onClick={() => setConfirmDelSite(true)}>{t('site.delete')}</MenuItem>}
           </Dropdown>
         )}
       </div>
@@ -1503,15 +1505,21 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
                           onKeyDown={(e) => { if (e.key === 'Enter') renameDept(); if (e.key === 'Escape') setRenamingDept(null); }}
                           onBlur={renameDept} />
                       ) : (
-                        <span className="text-[11px] uppercase tracking-wide text-faint font-semibold flex-1">{g.name} <span className="font-normal text-faint/70">· {items.length}</span></span>
-                      )}
-                      {renamingDept?.id !== g.id && (
-                        <RemoteApprovalSelect scopeType="group" scopeId={g.id} value={g.remote_approval_required} inheritedEffective={site.remote_approval_required != null ? !!site.remote_approval_required : !!client?.remote_approval_required} canEdit={can('devices.remote.approval')} compact />
+                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                          <span className="text-[11px] uppercase tracking-wide text-faint font-semibold truncate">{g.name} <span className="font-normal text-faint/70">· {items.length}</span></span>
+                          {g.remote_approval_required === true && <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-warnsoft text-warn font-medium shrink-0">{t('approval.badgeRequired')}</span>}
+                        </div>
                       )}
                       {/* Renaming used to mean deleting and rebuilding, which unfiles
                           every device under it. Only the label moves now. */}
-                      {can('clients.manage') && renamingDept?.id !== g.id && <button onClick={() => setRenamingDept({ id: g.id, name: g.name, value: g.name })} title={t('site.renameNamed', { name: g.name })} className="text-faint hover:text-ink p-0.5"><Icon name="edit" size={12} /></button>}
-                      {can('clients.manage') && <button onClick={() => setConfirmDelDept(g)} title={t('site.deleteDept')} className="text-faint hover:text-bad p-0.5"><Icon name="trash" size={12} /></button>}
+                      {(can('clients.manage') || can('devices.remote.approval')) && renamingDept?.id !== g.id && (
+                        <Dropdown align="right" width="w-60" trigger={<button data-dept-actions={g.id} title={g.name} className="text-faint hover:text-ink p-1 rounded-lg hover:bg-elevated"><Icon name="dots" size={16} fill /></button>}>
+                          {can('devices.remote.approval') && <MenuItem icon="shield" onClick={() => setDeptApprovalId(g.id)}>{t('approval.label')}</MenuItem>}
+                          {can('clients.manage') && <MenuItem icon="edit" onClick={() => setRenamingDept({ id: g.id, name: g.name, value: g.name })}>{t('action.edit')}</MenuItem>}
+                          {can('clients.manage') && <div className="my-1 border-t border-line" />}
+                          {can('clients.manage') && <MenuItem icon="trash" onClick={() => setConfirmDelDept(g)}>{t('action.delete')}</MenuItem>}
+                        </Dropdown>
+                      )}
                     </div>
                     {pageItems.length ? pageItems.map(renderDevice) : <div className="text-[12px] text-faint px-0.5 py-1">{t('site.noDevicesDept')}</div>}
                   </div>

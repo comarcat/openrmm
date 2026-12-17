@@ -2439,6 +2439,8 @@
   'cfg.remoteLogoTooLarge': 'Wähle ein PNG- oder JPEG-Bild bis maximal 512 KB.',
   'approval.label': 'Genehmigung für Fernzugriff erforderlich',
   'approval.clientHint': 'Erfordert die Zustimmung des angemeldeten Benutzers für native Remote-Desktop-Sitzungen. Standorte, Abteilungen und Geräte erben diese Einstellung.',
+  'approval.siteHint': 'Überschreibt die Kundenrichtlinie für diesen Standort. Abteilungen und Geräte an diesem Standort erben diese Einstellung.',
+  'approval.deptHint': 'Überschreibt die Standort- oder Kundenrichtlinie für diese Abteilung. Geräte in dieser Abteilung erben diese Einstellung.',
   'approval.offDefault': 'Aus (Standard)',
   'approval.required': 'Erforderlich',
   'approval.notRequired': 'Nicht erforderlich',

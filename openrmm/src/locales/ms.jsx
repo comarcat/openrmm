@@ -2384,6 +2384,8 @@
   'cfg.remoteLogoTooLarge': 'Pilih imej PNG atau JPEG sehingga 512 KB.',
   'approval.label': 'Wajibkan kelulusan untuk akses jauh',
   'approval.clientHint': 'Memerlukan pengguna yang log masuk meluluskan sesi desktop jauh asli. Tapak, jabatan dan peranti mewarisi tetapan ini melainkan ditindih.',
+  'approval.siteHint': 'Menindih dasar pelanggan untuk tapak ini. Jabatan dan peranti di bawah tapak ini mewarisi tetapan ini melainkan ditindih.',
+  'approval.deptHint': 'Menindih dasar tapak atau pelanggan untuk jabatan ini. Peranti dalam jabatan ini mewarisi tetapan ini melainkan ditindih.',
   'approval.offDefault': 'Dimatikan (lalai)',
   'approval.required': 'Diperlukan',
   'approval.notRequired': 'Tidak diperlukan',

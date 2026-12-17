@@ -2384,6 +2384,8 @@
   'cfg.remoteLogoTooLarge': '512 KB 이하의 PNG 또는 JPEG 이미지를 선택하세요.',
   'approval.label': '원격 접속 시 승인 필요',
   'approval.clientHint': '로그인한 사용자가 기본 원격 데스크톱 세션을 승인하도록 요구합니다. 사이트, 부서 및 개별 장치는 재정의하지 않는 한 이를 상속합니다.',
+  'approval.siteHint': '이 사이트에 대해 클라이언트 정책을 재정의합니다. 이 사이트의 부서 및 개별 장치는 재정의하지 않는 한 이를 상속합니다.',
+  'approval.deptHint': '이 부서에 대해 사이트 또는 클라이언트 정책을 재정의합니다. 이 부서의 장치는 재정의하지 않는 한 이를 상속합니다.',
   'approval.offDefault': '꺼짐 (기본값)',
   'approval.required': '필수',
   'approval.notRequired': '필요 없음',

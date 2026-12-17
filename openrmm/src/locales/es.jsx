@@ -2439,6 +2439,8 @@
   'cfg.remoteLogoTooLarge': 'Elige una imagen PNG o JPEG de hasta 512 KB.',
   'approval.label': 'Exigir aprobación para acceso remoto',
   'approval.clientHint': 'Requiere que el usuario conectado apruebe las sesiones nativas de escritorio remoto. Sitios, departamentos y dispositivos heredan este ajuste.',
+  'approval.siteHint': 'Anula la política del cliente para este sitio. Departamentos y dispositivos de este sitio heredan este ajuste salvo excepción.',
+  'approval.deptHint': 'Anula la política del sitio o del cliente para este departamento. Los dispositivos de este departamento heredan este ajuste salvo excepción.',
   'approval.offDefault': 'Desactivado (predeterminado)',
   'approval.required': 'Requerido',
   'approval.notRequired': 'No requerido',

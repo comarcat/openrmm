@@ -2452,6 +2452,8 @@
   'cfg.remoteLogoTooLarge': 'Choose a PNG or JPEG image up to 512 KB.',
   'approval.label': 'Require approval for remote access',
   'approval.clientHint': 'Requires the signed-in user to approve native remote desktop sessions. Sites, departments, and individual devices inherit this unless overridden.',
+  'approval.siteHint': 'Overrides the client policy for this site. Departments and individual devices under this site inherit this unless overridden.',
+  'approval.deptHint': 'Overrides the site or client policy for this department. Devices in this department inherit this unless overridden.',
   'approval.offDefault': 'Off (default)',
   'approval.required': 'Required',
   'approval.notRequired': 'Not required',

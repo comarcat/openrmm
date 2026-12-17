@@ -2439,6 +2439,8 @@
   'cfg.remoteLogoTooLarge': '请选择不超过 512 KB 的 PNG 或 JPEG 图片。',
   'approval.label': '要求远程访问审批',
   'approval.clientHint': '要求当前登录的用户批准原生远程桌面会话。站点、部门和单台设备默认继承此设置。',
+  'approval.siteHint': '覆盖此站点的客户策略。此站点下的部门和设备默认继承此设置。',
+  'approval.deptHint': '覆盖此部门的站点或客户策略。此部门下的设备默认继承此设置。',
   'approval.offDefault': '关闭（默认）',
   'approval.required': '需要审批',
   'approval.notRequired': '不需要',
