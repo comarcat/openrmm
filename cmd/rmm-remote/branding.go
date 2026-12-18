@@ -99,6 +99,23 @@ func formatCountdown(rem time.Duration) string {
 	return fmt.Sprintf("%d:%02d", total/60, total%60)
 }
 
+// chatLogoSize is the size the chat window header draws a logo at: as tall as
+// maxH, keeping its aspect ratio, and never wider than maxW, so a wide
+// wordmark reads as well as a square icon. 0, 0 for a missing image.
+func chatLogoSize(img *image.NRGBA, maxW, maxH int) (int, int) {
+	if img == nil || maxW <= 0 || maxH <= 0 {
+		return 0, 0
+	}
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	if w <= 0 || h <= 0 {
+		return 0, 0
+	}
+	scale := math.Min(float64(maxW)/float64(w), float64(maxH)/float64(h))
+	fw := max(1, int(math.Round(float64(w)*scale)))
+	fh := max(1, int(math.Round(float64(h)*scale)))
+	return fw, fh
+}
+
 // scaleNRGBA scales src to fit centered inside a dstW x dstH transparent canvas
 // preserving aspect ratio (bilinear interpolation with premultiplied alpha).
 func scaleNRGBA(src *image.NRGBA, dstW, dstH int) *image.NRGBA {

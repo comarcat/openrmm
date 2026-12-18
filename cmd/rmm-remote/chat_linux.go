@@ -45,15 +45,17 @@ const (
 	evtMotionNotify  = 6
 	evtExpose        = 12
 
-	chatW, chatH  = 420, 354
-	chatHeaderH   = 34
-	chatLineH     = 15
-	chatPad       = 8
-	chatMaxLines  = 17 // visible message lines above the input row
+	chatW, chatH = 420, 354
+	chatHeaderH  = 34
+	chatLogoMaxW = 160
+	chatLogoMaxH = 24
+	chatBgRGB    = 0xFFFFFF // the window's white background, under the logo
+	chatLineH    = 15
+	chatPad      = 8
+	chatMaxLines = 17 // visible message lines above the input row
 )
 
 type chatLinuxOpts struct {
-	Title     string
 	TechLabel string
 	LogoPNG   []byte
 	LogoImg   *image.NRGBA
@@ -62,7 +64,6 @@ type chatLinuxOpts struct {
 type chatLinux struct {
 	self       string // how the person here is named (selfLabel)
 	techLabel  string // technician label ("Technician" or username)
-	title      string
 	logoScaled *image.NRGBA
 	rootDepth  byte
 	maxReqLen  int
@@ -108,15 +109,14 @@ func newChatWindowLinux(display, authPath string, opts chatLinuxOpts, onSend fun
 		logoSrc = embeddedLogoImage()
 	}
 	var logoScaled *image.NRGBA
-	if logoSrc != nil {
-		logoScaled = scaleNRGBA(logoSrc, 22, 22)
+	if w, h := chatLogoSize(logoSrc, chatLogoMaxW, chatLogoMaxH); w > 0 {
+		logoScaled = scaleNRGBA(logoSrc, w, h)
 	}
 	c := &chatLinux{
 		conn:       conn,
 		onSend:     onSend,
 		self:       selfLabel(desktopAccount(authPath)),
 		techLabel:  chatTechLabel(opts.TechLabel),
-		title:      opts.Title,
 		logoScaled: logoScaled,
 	}
 	if !c.handshake(name, data) {
@@ -137,7 +137,9 @@ func newChatWindowLinux(display, authPath string, opts chatLinuxOpts, onSend fun
 	c.createWindow()
 	c.gc = c.newXID()
 	c.createGC()
-	c.setTitle(opts.Title)
+	// No title in the window manager's title bar: the logo in the window
+	// names it.
+	c.setTitle("")
 	var icon []uint32
 	if opts.LogoImg != nil {
 		icon = netWMIconScaled(opts.LogoImg)
@@ -206,18 +208,18 @@ func (c *chatLinux) handshake(name, data []byte) bool {
 	u32 := func() uint32 { v := le.Uint32(b[p:]); p += 4; return v }
 	u16 := func() uint16 { v := le.Uint16(b[p:]); p += 2; return v }
 	u8 := func() byte { v := b[p]; p++; return v }
-	_ = u32()          // release number
-	c.xidBase = u32()  // resource-id base
-	c.xidMask = u32()  // resource-id mask
-	_ = u32()          // motion buffer size
-	vlen := int(u16())      // vendor length
+	_ = u32()                // release number
+	c.xidBase = u32()        // resource-id base
+	c.xidMask = u32()        // resource-id mask
+	_ = u32()                // motion buffer size
+	vlen := int(u16())       // vendor length
 	c.maxReqLen = int(u16()) // max request length
-	_ = u8()           // number of screens
-	nfmt := int(u8())  // number of pixmap formats
-	_ = u8()           // image byte order
-	_ = u8()           // bitmap bit order
-	_ = u8()           // scanline unit
-	_ = u8()           // scanline pad
+	_ = u8()                 // number of screens
+	nfmt := int(u8())        // number of pixmap formats
+	_ = u8()                 // image byte order
+	_ = u8()                 // bitmap bit order
+	_ = u8()                 // scanline unit
+	_ = u8()                 // scanline pad
 	c.minKey = int(u8())
 	_ = u8() // max keycode
 	p += 4   // unused
@@ -453,25 +455,14 @@ func (c *chatLinux) redraw() {
 		return
 	}
 	c.clearArea()
-	// Subtle dark header bar showing company/OpenRMM logo and title.
-	c.setColors(0x18181A, 0x18181A)
-	hdrRect := make([]byte, 20)
-	hdrRect[0] = opPolyFillRectangle
-	le.PutUint16(hdrRect[2:], 5)
-	le.PutUint32(hdrRect[4:], c.win)
-	le.PutUint32(hdrRect[8:], c.gc)
-	le.PutUint16(hdrRect[16:], chatW)
-	le.PutUint16(hdrRect[18:], chatHeaderH)
-	c.write(hdrRect)
-	titleX := chatPad
+	// Header: the company (or OpenRMM) logo alone on the white background,
+	// no bar and no text.
 	if c.logoScaled != nil {
-		if req := putImageNRGBA(c.win, c.gc, c.rootDepth, chatPad, 6, c.logoScaled, 0x18181A); len(req) > 0 {
+		y := (chatHeaderH - c.logoScaled.Bounds().Dy()) / 2
+		if req := putImageNRGBA(c.win, c.gc, c.rootDepth, chatPad, y, c.logoScaled, chatBgRGB); len(req) > 0 {
 			c.write(req)
-			titleX = chatPad + 28
 		}
 	}
-	c.setColors(0xEAEAEA, 0x18181A)
-	c.imageText(titleX, 21, clip(c.title, 60))
 
 	c.setColors(c.black, c.white)
 	start := 0

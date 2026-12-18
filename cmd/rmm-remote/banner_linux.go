@@ -22,17 +22,17 @@ const (
 // the active X11 display using core X11 + XShape input passthrough (CGO-free).
 // It remains visible to both the local user and screen capture.
 type bannerLinux struct {
-	conn      net.Conn
-	r         *bufio.Reader
-	root      uint32
-	rootW     int
-	win       uint32
-	gc, font  uint32
-	xidBase   uint32
-	xidMask   uint32
-	xidNext   uint32
-	mu        sync.Mutex
-	closed    bool
+	conn     net.Conn
+	r        *bufio.Reader
+	root     uint32
+	rootW    int
+	win      uint32
+	gc, font uint32
+	xidBase  uint32
+	xidMask  uint32
+	xidNext  uint32
+	mu       sync.Mutex
+	closed   bool
 }
 
 func newBannerLinux(display, authPath string) *bannerLinux {

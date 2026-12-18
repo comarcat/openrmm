@@ -14,6 +14,7 @@ tag.
   - Approval-gated native desktop sessions fail closed when no interactive user is signed in (`no_user`) or when the endpoint runs an agent `< 0.15.0` or sidecar `< 0.20.0`, block all capture/clipboard/file/input traffic until the local user clicks **Allow** (10-minute countdown with automatic denial and English timeout message when unanswered), prevent guests from joining while approval is pending, and record tamper-proof `remote.consent` entries from `/ws/agent` (migration `052_remote_approval_and_branding.sql`).
   - Added a subtle, click-through top-center dark pill (`Remote session active`) on Windows, macOS, and Linux during active native technician desktop sessions, visible both locally and in the technician's stream.
   - Added global Admin settings under **Configuration → Remote access → Native** to display the technician's account username in the remote session chat (`remote.show_technician_name`) and upload a custom company PNG/JPEG logo (`PUT/GET/DELETE /api/config/remote-logo`, normalized to ≤ 64×64 PNG and cached by SHA-256 outside the macOS `.app` bundle, falling back to OpenRMM default).
+  - The end-user chat window on Windows, macOS, and Linux shows that logo on its own at the top, with no dark header bar and no title text in the window or its title bar. The chat now has a light look on Windows and Linux; on macOS it follows the system light or dark appearance.
 
 ## [0.14.2] - 2026-12-16
 

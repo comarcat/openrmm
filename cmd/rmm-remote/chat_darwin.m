@@ -19,6 +19,24 @@ static NSImage *customBrandLogo;
 - (void)append:(NSString *)text role:(int)role;
 @end
 
+// rmmChatRoleColor is the sender-label color for a chat role: green for the
+// person here (0), purple for the technician (1), orange for a guest (2).
+// Each has a dark shade for light mode and a light shade for dark mode.
+static NSColor *rmmChatRoleColor(int role) {
+    static NSColor *colors[3];
+    int i = (role == 1 || role == 2) ? role : 0;
+    if (!colors[i]) {
+        static const CGFloat light[3][3] = {{0.10, 0.48, 0.22}, {0.45, 0.20, 0.78}, {0.68, 0.38, 0.00}};
+        static const CGFloat dark[3][3]  = {{0.64, 0.91, 0.71}, {0.85, 0.71, 1.00}, {0.96, 0.76, 0.42}};
+        colors[i] = [[NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+            NSAppearanceName match = [appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+            const CGFloat *c = [match isEqualToString:NSAppearanceNameDarkAqua] ? dark[i] : light[i];
+            return [NSColor colorWithSRGBRed:c[0] green:c[1] blue:c[2] alpha:1];
+        }] retain];
+    }
+    return colors[i];
+}
+
 @implementation RMMChatController
 - (instancetype)initWithTitle:(NSString *)title logo:(NSImage *)logo {
     self = [super init];
@@ -27,34 +45,26 @@ static NSImage *customBrandLogo;
     self.window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 440, 396)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO] autorelease];
+    // The title stays set for Mission Control and VoiceOver, but is not drawn:
+    // the logo below names the window.
     self.window.title = winTitle;
+    self.window.titleVisibility = NSWindowTitleHidden;
+    self.window.titlebarAppearsTransparent = YES;
     self.window.delegate = self;
     self.window.releasedWhenClosed = NO;
     NSView *content = self.window.contentView;
 
-    // Compact header bar displaying the company logo (or OpenRMM default) and chat title.
-    NSView *header = [[[NSView alloc] initWithFrame:NSMakeRect(0, 360, 440, 36)] autorelease];
-    header.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
-    header.wantsLayer = YES;
-    header.layer.backgroundColor = [NSColor colorWithSRGBRed:0.10 green:0.10 blue:0.11 alpha:1].CGColor;
+    // Header row: the company logo (or the OpenRMM icon) on the window's own
+    // background, with no bar and no text. Wide logos keep their aspect ratio.
     NSImage *headerImg = logo ? logo : [NSApp applicationIconImage];
     if (headerImg) {
-        NSImageView *iconView = [[[NSImageView alloc] initWithFrame:NSMakeRect(12, 6, 24, 24)] autorelease];
+        NSImageView *iconView = [[[NSImageView alloc] initWithFrame:NSMakeRect(12, 362, 160, 28)] autorelease];
         iconView.image = headerImg;
         iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
-        [header addSubview:iconView];
+        iconView.imageAlignment = NSImageAlignLeft;
+        iconView.autoresizingMask = NSViewMinYMargin;
+        [content addSubview:iconView];
     }
-    NSTextField *headerTitle = [[[NSTextField alloc] initWithFrame:NSMakeRect(headerImg ? 44 : 12, 8, 384, 20)] autorelease];
-    headerTitle.stringValue = winTitle;
-    headerTitle.editable = NO;
-    headerTitle.selectable = NO;
-    headerTitle.bordered = NO;
-    headerTitle.drawsBackground = NO;
-    headerTitle.textColor = [NSColor colorWithSRGBRed:0.92 green:0.92 blue:0.94 alpha:1];
-    headerTitle.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
-    headerTitle.autoresizingMask = NSViewWidthSizable;
-    [header addSubview:headerTitle];
-    [content addSubview:header];
 
     NSScrollView *scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(12, 54, 416, 298)] autorelease];
     scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -66,7 +76,8 @@ static NSImage *customBrandLogo;
     self.history.verticallyResizable = YES;
     self.history.autoresizingMask = NSViewWidthSizable;
     self.history.textContainer.widthTracksTextView = YES;
-    self.history.backgroundColor = [NSColor colorWithSRGBRed:0.10 green:0.10 blue:0.10 alpha:1];
+    // System colors, so the history follows the Mac's light or dark appearance.
+    self.history.backgroundColor = [NSColor textBackgroundColor];
     scroll.documentView = self.history;
     [content addSubview:scroll];
     self.input = [[[NSTextField alloc] initWithFrame:NSMakeRect(12, 12, 328, 30)] autorelease];
@@ -98,14 +109,24 @@ static NSImage *customBrandLogo;
 // role: 0 the person here (selfLabel), 1 the technician (techLabel), 2 a guest, whose text
 // already starts with their label (chatLine in chat.go).
 - (void)append:(NSString *)text role:(int)role {
-    NSColor *color = role == 1 ? [NSColor colorWithSRGBRed:0.85 green:0.71 blue:1 alpha:1]
-                   : role == 2 ? [NSColor colorWithSRGBRed:0.96 green:0.76 blue:0.42 alpha:1]
-                               : [NSColor colorWithSRGBRed:0.64 green:0.91 blue:0.71 alpha:1];
+    NSColor *color = rmmChatRoleColor(role);
     NSString *sender = role == 1 ? (techLabel ? techLabel : @"Technician") : (selfLabel ? selfLabel : @"You");
     NSString *line = role == 2 ? [NSString stringWithFormat:@"%@\n", text]
                    : [NSString stringWithFormat:@"%@: %@\n", sender, text];
-    NSDictionary *attributes = @{NSForegroundColorAttributeName:color, NSFontAttributeName:[NSFont systemFontOfSize:13]};
-    [self.history.textStorage appendAttributedString:[[[NSAttributedString alloc] initWithString:line attributes:attributes] autorelease]];
+    // The sender label ("name: ") takes the role color; the message itself uses
+    // the system text color, which stays readable in light and dark mode.
+    NSUInteger labelLen = sender.length + 2;
+    if (role == 2) { // a guest line already reads "<name> (guest): <text>"
+        NSRange colon = [line rangeOfString:@": "];
+        labelLen = colon.location == NSNotFound ? 0 : colon.location + colon.length;
+    }
+    NSMutableAttributedString *entry = [[[NSMutableAttributedString alloc] initWithString:line attributes:@{
+        NSForegroundColorAttributeName:[NSColor labelColor], NSFontAttributeName:[NSFont systemFontOfSize:13]}] autorelease];
+    if (labelLen > 0) {
+        [entry addAttributes:@{NSForegroundColorAttributeName:color,
+            NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold]} range:NSMakeRange(0, labelLen)];
+    }
+    [self.history.textStorage appendAttributedString:entry];
     [self.history scrollRangeToVisible:NSMakeRange(self.history.string.length, 0)];
     [self.window orderFront:nil];
 }

@@ -319,7 +319,6 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		var banner *bannerLinux       // subtle top-center "Remote session active" pill
 		var chatDisp, chatAuth string // active X display/auth, for reopening the chat
 		chatOpts := chatLinuxOpts{
-			Title:     chatWindowTitle(opts.chatTechName, opts.chatLogoImg != nil),
 			TechLabel: opts.chatTechName,
 			LogoPNG:   opts.chatLogoPNG,
 			LogoImg:   opts.chatLogoImg,

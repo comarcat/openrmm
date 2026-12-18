@@ -36,11 +36,11 @@ type approvalLinux struct {
 	conn      net.Conn
 	r         *bufio.Reader
 	root      uint32
-	rootW      int
-	rootH      int
-	rootDepth  byte
-	maxReqLen  int
-	win        uint32
+	rootW     int
+	rootH     int
+	rootDepth byte
+	maxReqLen int
+	win       uint32
 	gc, font  uint32
 	xidBase   uint32
 	xidMask   uint32
@@ -49,10 +49,10 @@ type approvalLinux struct {
 	perCode   int
 	keysyms   []uint32
 
-	wmDelete  uint32
+	wmDelete   uint32
 	logoScaled *image.NRGBA
-	msgLines  []string
-	deadline  time.Time
+	msgLines   []string
+	deadline   time.Time
 
 	mu     sync.Mutex
 	closed bool

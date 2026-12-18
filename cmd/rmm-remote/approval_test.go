@@ -99,6 +99,25 @@ func TestBrandingHelpers(t *testing.T) {
 	}
 }
 
+func TestChatLogoSize(t *testing.T) {
+	for _, tc := range []struct {
+		w, h, wantW, wantH int
+	}{
+		{64, 64, 28, 28},  // square icon fills the header height
+		{64, 16, 112, 28}, // wide wordmark keeps its aspect ratio
+		{64, 4, 160, 10},  // very wide: capped by the width instead
+		{16, 64, 7, 28},   // tall logo
+	} {
+		w, h := chatLogoSize(image.NewNRGBA(image.Rect(0, 0, tc.w, tc.h)), 160, 28)
+		if w != tc.wantW || h != tc.wantH {
+			t.Errorf("chatLogoSize(%dx%d) = %dx%d, want %dx%d", tc.w, tc.h, w, h, tc.wantW, tc.wantH)
+		}
+	}
+	if w, h := chatLogoSize(nil, 160, 28); w != 0 || h != 0 {
+		t.Errorf("chatLogoSize(nil) = %dx%d, want 0x0", w, h)
+	}
+}
+
 func TestAwaitEndUserApprovalBlocksPreApprovalInputAndApproves(t *testing.T) {
 	prev := runApprovalPrompt
 	t.Cleanup(func() { runApprovalPrompt = prev })

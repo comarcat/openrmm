@@ -434,18 +434,18 @@ type wsMsg struct {
 // A single writer goroutine serializes all sends (gorilla forbids concurrent
 // writes).
 type session struct {
-	conn       e2e.WSConn
-	out        chan wsMsg
-	done       chan struct{}
-	inputCh    chan []byte // input events handed to the desktop worker
-	chat       *chatWindow
-	mu         sync.Mutex
-	uploads    map[uint8]*os.File // active viewer->agent uploads, by transfer id
-	uacOff     bool               // true while we've moved UAC prompts off the secure desktop
-	kfReq      atomic.Bool        // a viewer asked for a full keyframe (e.g. on reconnect)
-	lockWanted atomic.Bool        // a viewer asked to block the host's physical input
-	monitor    atomic.Int32       // 0 = whole virtual desktop, 1..N = one display
-	monReq     atomic.Bool        // the selection changed; rebuild the capturer
+	conn          e2e.WSConn
+	out           chan wsMsg
+	done          chan struct{}
+	inputCh       chan []byte // input events handed to the desktop worker
+	chat          *chatWindow
+	mu            sync.Mutex
+	uploads       map[uint8]*os.File // active viewer->agent uploads, by transfer id
+	uacOff        bool               // true while we've moved UAC prompts off the secure desktop
+	kfReq         atomic.Bool        // a viewer asked for a full keyframe (e.g. on reconnect)
+	lockWanted    atomic.Bool        // a viewer asked to block the host's physical input
+	monitor       atomic.Int32       // 0 = whole virtual desktop, 1..N = one display
+	monReq        atomic.Bool        // the selection changed; rebuild the capturer
 	clipMirror    *clipboardMirror   // what has already crossed, so nothing bounces back
 	approvalGuard *approvalLockGuard // suppresses input while any approval prompt is open
 	allowFiles    bool
