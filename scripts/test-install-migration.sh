@@ -85,10 +85,23 @@ STUB
   chmod 0755 "$1"
 }
 
+# What a release publishes for this machine: on a Mac the agent comes in two
+# variants, signed and ad hoc, chosen like the remote-desktop bundle, and the
+# installer must find whichever one the Mac takes.
+SERVED_BINS=("$BIN")
+[ "$OS" != "darwin" ] || SERVED_BINS+=("${BIN}.adhoc")
+# publish_agent <version>: the stand-in under every name, and the manifest.
+publish_agent() {
+  for name in "${SERVED_BINS[@]}"; do write_stub_agent "${SERVED}/${name}" "$1"; done
+  write_manifest
+}
+write_manifest() {
+  (cd "$SERVED" && (sha256sum "${SERVED_BINS[@]}" 2>/dev/null || shasum -a 256 "${SERVED_BINS[@]}") > SHA256SUMS)
+}
+
 echo "== preparing a published build of the stand-in agent =="
 mkdir -p "$SERVED"
-write_stub_agent "${SERVED}/${BIN}" "9.9.9"
-(cd "$SERVED" && (sha256sum "$BIN" 2>/dev/null || shasum -a 256 "$BIN") > SHA256SUMS)
+publish_agent "9.9.9"
 python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$WORK" >/dev/null 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 30); do
@@ -115,7 +128,8 @@ chmod 0600 "${STATE_DIR}/state.json"
 
 echo "== running the installer =="
 bash "${REPO_ROOT}/deploy/public/install.sh" \
-  --server "http://127.0.0.1:${PORT}" --token stub-token --lab-mode --macos-bundle adhoc
+  --server "http://127.0.0.1:${PORT}" --token stub-token --lab-mode --macos-bundle adhoc |
+  tee "${WORK}/first.log"
 
 echo "== checking the result =="
 fail=0
@@ -144,8 +158,10 @@ fi
 check "the install directory belongs to root" install_dir_is_root
 if [ "$OS" = "darwin" ]; then
   check "the remote-desktop bundle choice was recorded" grep -qx adhoc "${STATE_DIR}/remote-bundle"
+  check "the agent came in the variant chosen" grep -qF "Downloading and verifying ${BIN}.adhoc..." "${WORK}/first.log"
 else
   check "no remote-desktop bundle choice outside macOS" test ! -e "${STATE_DIR}/remote-bundle"
+  check "the one agent build was the one fetched" grep -qF "Downloading and verifying ${BIN}..." "${WORK}/first.log"
 fi
 # Refused before anything is touched, so a typo cannot quietly install the
 # variant the operator was trying to avoid.
@@ -200,11 +216,13 @@ echo "== a failed install must hand the endpoint back =="
 # The failure that matters in practice: the replacement is in place and the
 # previous service definition has already been removed when something goes
 # wrong. What the endpoint must not be left with is no agent and no service.
-write_stub_agent "${SERVED}/${BIN}" "9.9.10"
+publish_agent "9.9.10"
 # A start that fails is the realistic form of "never became healthy" without
 # waiting out the installer's health timeout.
-sed -i.bak 's/^  start)$/  start) exit 1;;\nstart_unused)/' "${SERVED}/${BIN}"
-(cd "$SERVED" && (sha256sum "$BIN" 2>/dev/null || shasum -a 256 "$BIN") > SHA256SUMS)
+for name in "${SERVED_BINS[@]}"; do
+  sed -i.bak 's/^  start)$/  start) exit 1;;\nstart_unused)/' "${SERVED}/${name}"
+done
+write_manifest
 if bash "${REPO_ROOT}/deploy/public/install.sh" \
     --server "http://127.0.0.1:${PORT}" --token stub-token --lab-mode >"${WORK}/failed.log" 2>&1; then
   echo "  FAIL: an install whose agent cannot start reported success"
@@ -300,9 +318,8 @@ sign_ed25519() {
 }
 # publish_signed <version>: a healthy build, signed as a release signs it.
 publish_signed() {
-  write_stub_agent "${SERVED}/${BIN}" "$1"
-  (cd "$SERVED" && (sha256sum "$BIN" 2>/dev/null || shasum -a 256 "$BIN") > SHA256SUMS)
-  sign_ed25519 "${SERVED}/${BIN}"
+  publish_agent "$1"
+  for name in "${SERVED_BINS[@]}"; do sign_ed25519 "${SERVED}/${name}"; done
   sign_ed25519 "${SERVED}/SHA256SUMS"
   "$SIGNER" dgst -sha256 -sign "${KEYS}/p256.pem" -out "${KEYS}/p256.sig" "${SERVED}/SHA256SUMS"
   printf 'rmm-ecdsa-p256-sha256-v1 %s\n' "$("$SIGNER" base64 -A < "${KEYS}/p256.sig")" > "${SERVED}/SHA256SUMS.p256.sig"
@@ -384,6 +401,10 @@ p256_install() {
     grep -q "Verified with the manifest's P-256 signature" "${WORK}/p256.log"
 }
 check "without it the manifest's P-256 signature is checked" p256_install
+if [ "$OS" = darwin ]; then
+  # No --macos-bundle this time: the Mac keeps the variant it was installed with.
+  check "a reinstall that does not choose keeps the ad-hoc agent" grep -qF "Downloading and verifying ${BIN}.adhoc..." "${WORK}/p256.log"
+fi
 check "and the agent was asked to check its own Ed25519 signature" test -e "${WORK}/verified-own"
 check "the agent's signature was kept beside it" grep -q '^rmm-ed25519-sha256-v1 ' "${NEW_DEST}.sig"
 wrong_manifest_key_refused() {

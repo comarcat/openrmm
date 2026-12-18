@@ -174,6 +174,22 @@ fi
 DEST="${DEST_DIR}/rmm-agent"
 MIGRATE_FROM=""
 STATE_DIR="/etc/rmm-agent"; STATE="${STATE_DIR}/state.json"; HEALTH="${STATE_DIR}/health.json"
+# A Mac takes the agent in the same variant as its remote-desktop bundle: signed
+# with the project's certificate, or ad hoc (see --macos-bundle, recorded at the
+# end). The choice given now, else the one this Mac was installed with, else the
+# signed one, under the name every earlier release published it as.
+if [ "$OS" = "darwin" ]; then
+  MACOS_VARIANT="$MACOS_BUNDLE"
+  if [ -z "$MACOS_VARIANT" ] && [ -f "${STATE_DIR}/remote-bundle" ]; then
+    MACOS_VARIANT="$(cat "${STATE_DIR}/remote-bundle" 2>/dev/null || true)"
+    # Trimmed at both ends only, as the agent reads it.
+    MACOS_VARIANT="${MACOS_VARIANT#"${MACOS_VARIANT%%[![:space:]]*}"}"
+    MACOS_VARIANT="${MACOS_VARIANT%"${MACOS_VARIANT##*[![:space:]]}"}"
+  fi
+  if [ "$MACOS_VARIANT" = "adhoc" ]; then
+    BIN="${BIN}.adhoc"
+  fi
+fi
 # Which server the enrolment in state.json belongs to. The state itself does not
 # say, and a computer moved to another console otherwise keeps the first one's
 # credentials (see the check before the download).
@@ -673,18 +689,18 @@ PLIST
       echo "note: could not load the remote LaunchAgent now; it loads at the next login"
   fi
   echo "Remote desktop LaunchAgent installed at $REMOTE_AGENT_PLIST"
-  # Which remote-desktop bundle the agent fetches: signed with the project's
-  # certificate, so privacy grants survive updates, or ad-hoc, so nothing on
-  # this Mac depends on that certificate and every update asks again. Written
-  # only when chosen: a reinstall that does not say keeps the earlier choice,
-  # because switching variants is itself an identity change that costs every
-  # grant. The agent treats a missing file as "signed".
+  # Which variant of the agent and of the remote-desktop bundle this Mac takes:
+  # signed with the project's certificate, so privacy grants survive updates,
+  # or ad-hoc, so nothing on this Mac depends on that certificate and every
+  # update asks again. Written only when chosen: a reinstall that does not say
+  # keeps the earlier choice, because switching variants is itself an identity
+  # change that costs every grant. The agent treats a missing file as "signed".
   if [ -n "$MACOS_BUNDLE" ]; then
     printf '%s\n' "$MACOS_BUNDLE" > "${STATE_DIR}/remote-bundle"
     chown root:wheel "${STATE_DIR}/remote-bundle"
     chmod 644 "${STATE_DIR}/remote-bundle"
   fi
-  echo "Remote desktop bundle: $(cat "${STATE_DIR}/remote-bundle" 2>/dev/null || echo signed)"
+  echo "Agent and remote desktop variant: $(cat "${STATE_DIR}/remote-bundle" 2>/dev/null || echo signed)"
 fi
 
 echo "Agent installed, connected, and healthy."

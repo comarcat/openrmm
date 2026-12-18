@@ -15,6 +15,51 @@ tag.
   - Added a subtle, click-through top-center dark pill (`Remote session active`) on Windows, macOS, and Linux during active native technician desktop sessions, visible both locally and in the technician's stream.
   - Added global Admin settings under **Configuration → Remote access → Native** to display the technician's account username in the remote session chat (`remote.show_technician_name`) and upload a custom company PNG/JPEG logo (`PUT/GET/DELETE /api/config/remote-logo`, normalized to ≤ 64×64 PNG and cached by SHA-256 outside the macOS `.app` bundle, falling back to OpenRMM default).
   - The end-user chat window on Windows, macOS, and Linux shows that logo on its own at the top, with no dark header bar and no title text in the window or its title bar. The chat now has a light look on Windows and Linux; on macOS it follows the system light or dark appearance.
+- **The macOS agents are signed as `io.openrmm.agent`, so an MDM can grant them
+  Full Disk Access.** Go's linker left the Intel agent unsigned and signed the
+  Apple Silicon one ad hoc as `a.out`, an identifier every Go binary shares.
+  macOS applies an MDM privacy grant only to signed code, named by a requirement
+  the code must still meet after it updates. The release now builds both macOS
+  agents on the macOS runner and signs them under `io.openrmm.agent`, with the
+  repository's signing identity when it has one
+  (`scripts/sign-macos-agent.sh`, `make agent-dist-darwin`). A profile can
+  then grant `SystemPolicyAllFiles` to `/usr/local/libexec/openrmm/rmm-agent`
+  with `identifier "io.openrmm.agent"`; see "Full Disk Access on macOS (MDM)"
+  in `docs/02-getting-started.md`. Thanks to ryantgrimes for the contribution
+  in [#386](https://github.com/openrmm-project/openrmm/pull/386).
+- **The macOS agent comes signed or ad hoc, like the remote-desktop bundle.**
+  Each release also publishes `rmm-agent-darwin-<arch>.adhoc`, the same agent
+  signed ad hoc under `io.openrmm.agent`. A Mac installed with
+  `install.sh --macos-bundle adhoc` now takes that agent too, at install and at
+  every self-update, so nothing on it depends on the project's certificate; the
+  choice is the one already recorded in `/etc/rmm-agent/remote-bundle`, and the
+  default stays the signed agent under its earlier name. A Mac that chose
+  `adhoc` before this release runs the signed agent until its first update
+  check after upgrading, then switches. The console's install command calls the
+  choice "Code signature (agent and remote desktop)". `make agent-dist`, which
+  has no `codesign`, publishes the `.adhoc` name as a copy, so a build without a
+  Mac still serves every Mac its update
+  ([#402](https://github.com/openrmm-project/openrmm/pull/402)).
+
+### Changed
+
+- **The console image is built on nginx 1.30.9 (Alpine 3.24).** Its previous
+  base, `nginx:1.29-alpine`, is no longer rebuilt upstream; 1.30 is the
+  current stable line. Builds from source (`deploy/docker-compose.prod.yml`),
+  `deploy/.env.example` and the configuration checks in CI had stayed on
+  nginx 1.27.5 and now use the same image as the release, and CI checks that
+  each image is pinned the same way everywhere
+  ([#403](https://github.com/openrmm-project/openrmm/pull/403)).
+- **Images built from `main` carry Alpine's current packages.** The image
+  workflow still takes the Go and console builds from its layer cache, but now
+  rebuilds the stage each image ships, so its `apk upgrade` runs every time;
+  release images were already built without the cache. The production upgrade
+  runbook now builds without the cache for the same reason. Each image also
+  keeps a cache of its own: the two shared one, and the image built last
+  replaced the other's, which then rebuilt everything. The workflow policy
+  check requires both of any cached image build
+  ([#404](https://github.com/openrmm-project/openrmm/pull/404),
+  [#405](https://github.com/openrmm-project/openrmm/pull/405)).
 
 ## [0.14.2] - 2026-12-16
 

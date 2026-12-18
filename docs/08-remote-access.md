@@ -803,20 +803,27 @@ with different consequences:
 1. **You publish the official artifacts unchanged.** Each release carries two
    bundles per architecture, built from the same binary:
    `rmm-remote-darwin-<arch>.app.tar.gz`, signed with the project's
-   certificate, and `rmm-remote-darwin-<arch>.adhoc.app.tar.gz`, ad-hoc. Every
-   Mac fetches the signed one unless it was installed with
-   `install.sh --macos-bundle adhoc`.
+   certificate, and `rmm-remote-darwin-<arch>.adhoc.app.tar.gz`, ad-hoc. The
+   macOS agent comes the same way, as `rmm-agent-darwin-<arch>` and
+   `rmm-agent-darwin-<arch>.adhoc` (see
+   [Full Disk Access on macOS](02-getting-started.md#full-disk-access-on-macos-mdm)).
+   Every Mac fetches the signed ones unless it was installed with
+   `install.sh --macos-bundle adhoc`; one choice covers the agent and the
+   sidecar.
 
    | | `signed` (default) | `adhoc` |
    |---|---|---|
    | Privacy grants across sidecar updates | kept | asked again on every update |
-   | Depends on the project's certificate | yes — if it is ever lost or replaced, every Mac on it is asked once | no |
+   | Full Disk Access allowed by hand, across agent updates | kept | lost on every update, to be allowed again |
+   | Depends on the project's certificate | yes — if it is ever lost or replaced, every Mac on it loses its grants once | no |
 
    The choice is written to `/etc/rmm-agent/remote-bundle` and **stays with the
    endpoint**: a reinstall that does not pass `--macos-bundle` keeps it, because
    switching variants is itself an identity change and costs every grant on
-   that Mac. To switch deliberately, reinstall with the other value; the
-   operator is asked for the permissions once. Linux and Windows accept the
+   that Mac. To switch deliberately, reinstall with the other value. The
+   operator is asked for the sidecar's permissions once, and Full Disk Access
+   allowed by hand to the agent has to be allowed again, since macOS never asks
+   for it. Linux and Windows accept the
    flag and ignore it, so one install command serves a mixed fleet.
    `RMM_MACOS_ADHOC_BUNDLE=false` takes the choice out of the console's install
    command, for a managed service whose Macs all take the signed bundle; the

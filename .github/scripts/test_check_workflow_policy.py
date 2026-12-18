@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for check-workflow-policy.py rules 6, 7 and 8, run by CI next to it."""
+"""Tests for check-workflow-policy.py rules 6 to 10, run by CI next to it."""
 import importlib.util
 import pathlib
 import tempfile
@@ -153,6 +153,105 @@ class DockerRunImages(unittest.TestCase):
         for label, script in cases.items():
             with self.subTest(label):
                 self.assertEqual(problems(job('scan', run_step(script))), [])
+
+
+BRANCH_HEADER = """\
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+"""
+
+
+def image_build(**inputs):
+    lines = ''.join(f'          {key}: {value}\n' for key, value in inputs.items())
+    return f'      - uses: docker/build-push-action@{SHA}\n        with:\n          context: .\n{lines}'
+
+
+# images.yml's cache, one scope per image (rule 10).
+SCOPED_FROM = "${{ !startsWith(github.ref, 'refs/tags/') && format('type=gha,scope={0}', matrix.target) || '' }}"
+SCOPED_TO = "${{ !startsWith(github.ref, 'refs/tags/') && format('type=gha,mode=max,scope={0}', matrix.target) || '' }}"
+
+
+class CachedImageBuilds(unittest.TestCase):
+    def found(self, **inputs):
+        return problems(job('images', image_build(**inputs)), header=BRANCH_HEADER)
+
+    def test_cache_without_rebuilding_the_shipped_stage(self):
+        # main's images.yml before the fix: the stage holding `apk upgrade`
+        # came from the cache.
+        for inputs in (
+            {'target': '${{ matrix.target }}', 'cache-from': SCOPED_FROM},
+            {'target': 'frontend', 'cache-from': 'type=gha,scope=frontend', 'no-cache-filters': 'frontend-build'},
+            {'cache-from': 'type=gha,scope=images', 'no-cache-filters': 'frontend'},
+        ):
+            with self.subTest(inputs=inputs):
+                found = self.found(**inputs)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn('images builds an image from a layer cache without rebuilding the stage it ships', found[0])
+
+    def test_shipped_stage_rebuilt(self):
+        for filters in ('${{ matrix.target }}', 'server-build, ${{ matrix.target }}'):
+            with self.subTest(filters=filters):
+                self.assertEqual(self.found(**{
+                    'target': '${{ matrix.target }}',
+                    'cache-from': SCOPED_FROM,
+                    'no-cache-filters': filters,
+                }), [])
+
+    def test_build_without_a_cache(self):
+        # release.yml's artifacts image: a fresh builder, nothing cached.
+        self.assertEqual(self.found(target='artifacts', push='true'), [])
+        self.assertEqual(self.found(target='artifacts', **{'cache-from': "''"}), [])
+
+
+class ActionsCacheScopes(unittest.TestCase):
+    def found(self, target, cache_from, cache_to):
+        return problems(job('images', image_build(**{
+            'target': target,
+            'cache-from': cache_from,
+            'cache-to': cache_to,
+            'no-cache-filters': target,
+        })), header=BRANCH_HEADER)
+
+    def test_actions_cache_without_a_scope_of_its_own(self):
+        cases = {
+            # main's images.yml before the fix: both images in scope `buildkit`.
+            'no scope': (
+                '${{ matrix.target }}',
+                "${{ !startsWith(github.ref, 'refs/tags/') && 'type=gha' || '' }}",
+                "${{ !startsWith(github.ref, 'refs/tags/') && 'type=gha,mode=max' || '' }}",
+                ['cache-from', 'cache-to'],
+            ),
+            'scope only where the cache is written': (
+                '${{ matrix.target }}', 'type=gha', SCOPED_TO, ['cache-from'],
+            ),
+            'one scope for every target': (
+                'server', 'type=gha,scope=images', 'type=gha,mode=max,scope=images', ['cache-from', 'cache-to'],
+            ),
+        }
+        for label, (target, cache_from, cache_to, keys) in cases.items():
+            with self.subTest(label):
+                found = self.found(target, cache_from, cache_to)
+                self.assertEqual(len(found), len(keys), found)
+                for problem, key in zip(found, keys):
+                    self.assertIn(f'images {key} uses the Actions cache without a scope named after its target', problem)
+
+    def test_scope_per_target(self):
+        for target, cache_from, cache_to in (
+            ('${{ matrix.target }}', SCOPED_FROM, SCOPED_TO),
+            ('server', 'type=gha,scope=server', 'type=gha,mode=max,scope=server'),
+        ):
+            with self.subTest(target=target):
+                self.assertEqual(self.found(target, cache_from, cache_to), [])
+
+    def test_other_caches(self):
+        # A registry or local cache is named by its ref or path, not a scope.
+        self.assertEqual(self.found(
+            'server', 'type=registry,ref=ghcr.io/o/cache', 'type=registry,ref=ghcr.io/o/cache,mode=max',
+        ), [])
+        self.assertEqual(self.found('server', 'type=local,src=/tmp/c', 'type=local,dest=/tmp/c'), [])
 
 
 class RepositoryWorkflows(unittest.TestCase):

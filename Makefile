@@ -1,4 +1,4 @@
-.PHONY: build server agent signer icons run vet tidy test security-check clean dist-clean checksums require-release-config agent-all remote-all remote-all-darwin remote-dist remote-dist-darwin agent-dist sign-dist agent-dist-signed remote-dist-signed dist-signed notices
+.PHONY: build server agent signer icons run vet tidy test security-check clean dist-clean checksums require-release-config agent-all remote-all remote-all-darwin remote-dist remote-dist-darwin agent-dist agent-dist-darwin sign-dist agent-dist-signed remote-dist-signed dist-signed notices
 
 # Go toolchain. Override if `go` isn't on PATH, e.g.:
 #   make remote-dist GO=$(ls -d $HOME/go/pkg/mod/golang.org/toolchain@*/bin/go | head -1)
@@ -80,6 +80,9 @@ remote-dist-darwin:
 # for the agent's ETag-based SELF-UPDATE (and the install scripts). Republish here
 # and connected agents upgrade themselves within RMM_UPDATE_INTERVAL (default 30m).
 # Names must match agentDownloadName(): rmm-agent-<os>-<arch>[.exe].
+# A Mac installed with --macos-bundle adhoc asks for rmm-agent-darwin-<arch>.adhoc.
+# Built here, without codesign, both macOS variants are the same file, so that
+# Mac still finds its update; agent-dist-darwin signs each one as it should be.
 agent-dist:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 $(GO) build $(AGENT_BUILD_FLAGS) -o deploy/public/rmm-agent-windows-amd64.exe ./cmd/agent
 	GOOS=windows GOARCH=arm64 CGO_ENABLED=0 $(GO) build $(AGENT_BUILD_FLAGS) -o deploy/public/rmm-agent-windows-arm64.exe ./cmd/agent
@@ -87,6 +90,23 @@ agent-dist:
 	GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 $(GO) build $(AGENT_BUILD_FLAGS) -o deploy/public/rmm-agent-linux-arm64        ./cmd/agent
 	GOOS=darwin  GOARCH=amd64 CGO_ENABLED=0 $(GO) build $(AGENT_BUILD_FLAGS) -o deploy/public/rmm-agent-darwin-amd64       ./cmd/agent
 	GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 $(GO) build $(AGENT_BUILD_FLAGS) -o deploy/public/rmm-agent-darwin-arm64       ./cmd/agent
+	cp deploy/public/rmm-agent-darwin-amd64 deploy/public/rmm-agent-darwin-amd64.adhoc
+	cp deploy/public/rmm-agent-darwin-arm64 deploy/public/rmm-agent-darwin-arm64.adhoc
+
+# The macOS agents, signed under the identifier io.openrmm.agent so an MDM
+# profile can grant them Full Disk Access by a requirement that survives
+# updates (see docs/02-getting-started.md). Needs a Mac: codesign is Apple's.
+# Replaces the unsigned darwin agents agent-dist builds. Two variants of each,
+# like the remote-desktop bundle: rmm-agent-darwin-<arch>, signed with
+# RMM_MACOS_CODESIGN_IDENTITY when it is set, and rmm-agent-darwin-<arch>.adhoc,
+# always ad hoc, for Macs that must not depend on that certificate.
+agent-dist-darwin:
+	GOOS=darwin  GOARCH=amd64 CGO_ENABLED=0 $(GO) build $(AGENT_BUILD_FLAGS) -o deploy/public/rmm-agent-darwin-amd64       ./cmd/agent
+	GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 $(GO) build $(AGENT_BUILD_FLAGS) -o deploy/public/rmm-agent-darwin-arm64       ./cmd/agent
+	cp deploy/public/rmm-agent-darwin-amd64 deploy/public/rmm-agent-darwin-amd64.adhoc
+	cp deploy/public/rmm-agent-darwin-arm64 deploy/public/rmm-agent-darwin-arm64.adhoc
+	./scripts/sign-macos-agent.sh deploy/public/rmm-agent-darwin-amd64 deploy/public/rmm-agent-darwin-arm64
+	RMM_MACOS_CODESIGN_IDENTITY=- ./scripts/sign-macos-agent.sh deploy/public/rmm-agent-darwin-amd64.adhoc deploy/public/rmm-agent-darwin-arm64.adhoc
 
 sign-dist: require-release-config
 	@test -f deploy/public/SHA256SUMS || (echo "deploy/public/SHA256SUMS is required; run make checksums" && exit 1)
@@ -124,12 +144,13 @@ checksums:
 	@set -e; tmp=deploy/public/SHA256SUMS.new; : > "$$tmp"; for file in deploy/public/rmm-agent-* deploy/public/rmm-remote-*; do case "$$file" in *.sig) continue;; esac; if test -f "$$file"; then hash=$$(openssl dgst -sha256 "$$file" | cut -d ' ' -f 2); printf '%s  %s\n' "$$hash" "$${file##*/}" >> "$$tmp"; fi; done; test -s "$$tmp"; mv "$$tmp" deploy/public/SHA256SUMS
 
 # Builds every CGO-free target. On macOS it also includes both native
-# CoreGraphics sidecars; other hosts leave those to the native release job.
+# CoreGraphics sidecars and signs the macOS agents; other hosts leave those to
+# the native release job.
 dist-signed:
 	@$(MAKE) require-release-config
 	@$(MAKE) dist-clean
 	@$(MAKE) agent-dist remote-dist
-	@if test "$$(uname -s)" = Darwin; then $(MAKE) remote-dist-darwin; fi
+	@if test "$$(uname -s)" = Darwin; then $(MAKE) remote-dist-darwin agent-dist-darwin; fi
 	@$(MAKE) checksums
 	@$(MAKE) sign-dist
 

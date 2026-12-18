@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
@@ -78,7 +79,7 @@ func (a *agent) maybeSelfUpdate() {
 	if err != nil {
 		return
 	}
-	src := a.httpBase() + "/dl/" + agentDownloadName()
+	src := a.httpBase() + "/dl/" + agentDownloadName(filepath.Dir(a.statePath))
 	remoteTag := remoteETag(src)
 	if remoteTag == "" {
 		return // server unreachable or doesn't expose an ETag; try again later
@@ -295,13 +296,15 @@ func compareVersions(a, b string) (int, error) {
 	return 0, nil
 }
 
-// agentDownloadName is the published binary name for this OS/arch on /dl.
-func agentDownloadName() string {
-	n := fmt.Sprintf("rmm-agent-%s-%s", runtime.GOOS, runtime.GOARCH)
-	if runtime.GOOS == "windows" {
-		n += ".exe"
+// agentDownloadName is the published binary name for this OS/arch on /dl. A Mac
+// takes the variant it was installed with (see sidecar_variant.go); the choice
+// is read on every check, so a reinstall that changes it is followed.
+func agentDownloadName(stateDir string) string {
+	choice := "signed"
+	if runtime.GOOS == "darwin" {
+		choice = readMacBundleChoice(stateDir)
 	}
-	return n
+	return agentArchive(runtime.GOOS, runtime.GOARCH, choice)
 }
 
 func autoUpdateEnabled() bool {
