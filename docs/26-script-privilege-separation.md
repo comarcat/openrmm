@@ -90,9 +90,16 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
 - Launches via an internal self-exec helper (`rmm-agent -sandbox-exec`) with
   configuration passed over an inherited pipe (never on the command line or
   environment).
-- Drops root privileges to the configured unprivileged account (`RMM_SANDBOX_USER`,
-  default `openrmm-worker`, falling back to `nobody`), clearing supplementary
-  groups and rejecting UID/GID `0`.
+- Drops root privileges to an identity of its own for each run: a UID/GID drawn
+  at random from `0x70000000`-`0x7FFEFFFF`, a range no account uses, and
+  checked against the local user and group databases. No account has to exist.
+  Two runs on the same device therefore never share an identity, so one cannot
+  read the other's environment (where a job's secret script variables are),
+  open its temporary directory or signal it. Supplementary groups are cleared
+  and UID/GID `0` is never used.
+- `RMM_SANDBOX_USER` names one account instead, shared by every sandboxed run on
+  the device. That is a deliberate choice and gives up the isolation between
+  concurrent runs. An account that resolves to UID or GID `0` is refused.
 - Sets `PR_SET_NO_NEW_PRIVS` so setuid/setgid binaries and file capabilities
   cannot elevate the worker.
 - Stages the script and sets `HOME` and `TMPDIR` inside an isolated `0700`
@@ -109,9 +116,9 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
 
 ### macOS and BSD
 
-- Drops root privileges to `RMM_SANDBOX_USER` (default `_openrmm-worker`, falling
-  back to `nobody`), clearing supplementary groups and staging work in a
-  per-job `0700` directory.
+- Drops root privileges to a UID/GID of its own for each run, as on Linux (or to
+  the one account `RMM_SANDBOX_USER` names), clearing supplementary groups and
+  staging work in a per-job `0700` directory.
 - Hardens `/etc/rmm-agent` to `0711` on macOS (traverse-only for non-root,
   preserving the per-user remote-desktop session handoff in `remote-sessions/`)
   while keeping `state.json` and outbox files `0600` root-owned.
@@ -272,10 +279,15 @@ script signature** panel (or call `PUT /api/scripts/{id}/signature` with
   user, still in its own temporary directory, resource limits and
   `NO_NEW_PRIVS`. With no usable worker account the run fails; it never falls
   back to `root`.
-- **Create `openrmm-worker` for stronger isolation.** The installers do not
-  create the account, so a `sandboxed` run uses `nobody` (or `daemon`) unless
-  you create `openrmm-worker` (`_openrmm-worker` on macOS) or set
-  `RMM_SANDBOX_USER`. `nobody` is shared with other services on the machine.
+- **Containers that map few ids.** The agent changes to a UID above 2^30. A
+  kernel that maps only a low range (some unprivileged containers) refuses it,
+  the run does not start, and the job's output says to set `RMM_SANDBOX_USER` to
+  an account inside that range. It never falls back to a shared or a more
+  privileged identity.
+- **No account to create.** Each `sandboxed` run gets an identity of its own
+  and gives it back when it ends, so nothing is shared with other services or
+  with a concurrent run. Files a script leaves outside its own directory (for
+  example in `/var/tmp`) stay owned by a UID nothing else uses.
 - **Network isolation is Linux-only and opt-in.** `network: "none"` (from a
   script check or `policy.json`) gives the run an empty network namespace. On
   Windows and macOS the request is refused rather than ignored.

@@ -11,10 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func defaultSandboxUsers() []string {
-	return []string{"openrmm-worker", "nobody", "daemon"}
-}
-
 // applyNoNewPrivs sets PR_SET_NO_NEW_PRIVS on the calling process so neither
 // it nor any descendant can regain privileges through setuid/setgid binaries
 // (such as sudo/su) or file capabilities.

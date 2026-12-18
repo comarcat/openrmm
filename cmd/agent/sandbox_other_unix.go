@@ -10,13 +10,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func defaultSandboxUsers() []string {
-	if runtime.GOOS == "darwin" {
-		return []string{"_openrmm-worker", "nobody"}
-	}
-	return []string{"openrmm-worker", "nobody"}
-}
-
 // applyNoNewPrivs is Linux-specific; on macOS and BSDs privilege separation
 // relies on the unprivileged worker UID, cleared supplementary groups,
 // filesystem permissions, and macOS TCC boundaries.

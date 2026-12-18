@@ -1528,6 +1528,11 @@ func runScriptSpec(ctx context.Context, spec scriptSpec) (int, string, string) {
 		} else {
 			exitCode = -1
 			notes = append(notes, err.Error())
+			if mode == protocol.ExecSandboxed {
+				if hint := sandboxStartHint(err); hint != "" {
+					notes = append(notes, hint)
+				}
+			}
 		}
 	}
 	errOut := capturedOutput(shell, stderr, secretValues)

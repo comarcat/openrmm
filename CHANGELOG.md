@@ -32,11 +32,11 @@ tag.
     same message. `elevated` workloads continue to run on older agents during
     rollout.
   - **OS-native sandboxed workers:** `sandboxed` scripts execute in an
-    unprivileged worker on Linux (`openrmm-worker` / `nobody`,
+    unprivileged worker on Linux (a UID of its own for each run,
     `PR_SET_NO_NEW_PRIVS`, isolated `0700` per-job temp dir, sanitized env
     stripping `RMM_*`, hardened `0700` `/etc/rmm-agent`, orphan termination on
     exit, and opt-in `network: "none"` via `CLONE_NEWNET`), an unprivileged
-    worker on macOS/BSD (`_openrmm-worker` / `nobody`, hardened `0711`
+    worker on macOS/BSD (a UID of its own for each run, hardened `0711`
     `/etc/rmm-agent` with `0600` state files, orphan cleanup), and a
     `CreateRestrictedToken` + Low Integrity (`S-1-16-4096`) + per-job SID +
     `JOB_OBJECT_UILIMIT_ALL` worker on Windows (denying reads/writes on
@@ -66,9 +66,9 @@ tag.
 - Update agents to `0.15.0` (they self-update from `/dl/`). Until a device is
   updated, a `sandboxed` job for it waits instead of running with full rights,
   and the console says so; `elevated` jobs are unaffected.
-- To give `sandboxed` runs their own account on Linux and macOS, create
-  `openrmm-worker` (`_openrmm-worker` on macOS) or set `RMM_SANDBOX_USER`;
-  without one they run as `nobody`.
+- On Linux and macOS each `sandboxed` run drops to a UID of its own, so there is
+  no account to create. Set `RMM_SANDBOX_USER` only if you want every run on a
+  device to share one named account.
 
 ## [0.14.2] - 2026-12-16
 

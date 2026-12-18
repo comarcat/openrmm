@@ -1,11 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -14,9 +16,10 @@ const (
 	// before replacing itself with the target shell via execve.
 	sandboxExecArg = "-sandbox-exec"
 
-	// envSandboxUser lets an administrator override the unprivileged Unix
-	// account sandboxed scripts run under (default: openrmm-worker /
-	// _openrmm-worker, falling back to nobody).
+	// envSandboxUser makes every sandboxed run on a Unix device use one named
+	// unprivileged account. Unset, each run gets an identity of its own, so
+	// concurrent runs cannot read or signal one another; naming an account gives
+	// that isolation up.
 	envSandboxUser = "RMM_SANDBOX_USER"
 )
 
@@ -117,4 +120,17 @@ func envLookup(env []string, key string, fold bool) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// sandboxStartHint explains the one start failure an administrator can fix. A
+// sandboxed run changes to a UID of its own, and a kernel that maps only a low
+// range of ids (an unprivileged container, a user namespace) refuses that change
+// with EINVAL or EPERM. The run is not started and does not fall back to a
+// shared or to a more privileged identity.
+func sandboxStartHint(err error) string {
+	if err == nil || (!errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.EPERM)) {
+		return ""
+	}
+	return "the sandboxed worker could not change to its own user id; if this device maps only a low range of ids " +
+		"(an unprivileged container), set " + envSandboxUser + " to an account inside that range"
 }

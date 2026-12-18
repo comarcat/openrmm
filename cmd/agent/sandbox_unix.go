@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"os/user"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/p1ngu/rmm/internal/protocol"
@@ -40,23 +43,92 @@ type sandboxAccount struct {
 	gid  uint32
 }
 
-// lookupSandboxAccount picks the unprivileged user for sandboxed scripts.
-// Refuses any account with uid 0 or gid 0 so a misconfiguration can never
-// silently execute a sandboxed script as root.
-func lookupSandboxAccount() (*sandboxAccount, error) {
-	if override := strings.TrimSpace(os.Getenv(envSandboxUser)); override != "" {
-		return resolveUnixAccount(override)
+// Every sandboxed run gets an identity of its own. Two runs that shared a UID
+// could read each other's environment through /proc (which is where the values
+// of a job's secret script variables live), open each other's temporary
+// directory, and signal each other, so a script that never declared a secret
+// could take it from a run that did. The agent is root when it drops
+// privileges, so a UID needs no account behind it: one is drawn from a range
+// the system leaves unassigned, used by this run alone, and never root.
+const (
+	sandboxIDMin uint32 = 0x70000000
+	sandboxIDMax uint32 = 0x7FFEFFFF // inclusive; above it systemd reserves ids
+	// sandboxWorkerName is what USER and LOGNAME read in a run that has no
+	// account of its own.
+	sandboxWorkerName = "openrmm-sandbox"
+	// sandboxIDAttempts bounds the search for a free id. The range holds some
+	// 268 million, so one attempt nearly always succeeds.
+	sandboxIDAttempts = 32
+)
+
+var sandboxIDsInUse = struct {
+	sync.Mutex
+	ids map[uint32]struct{}
+}{ids: map[uint32]struct{}{}}
+
+// sandboxIDTaken reports whether a local account or group already holds id. An
+// answer that cannot be read counts as taken: the next draw is tried instead.
+// Replaceable in tests.
+var sandboxIDTaken = func(id uint32) bool {
+	text := strconv.FormatUint(uint64(id), 10)
+	if _, err := user.LookupId(text); err == nil {
+		return true
+	} else if _, unknown := err.(user.UnknownUserIdError); !unknown {
+		return true
 	}
-	var lastErr error
-	for _, name := range defaultSandboxUsers() {
-		acc, err := resolveUnixAccount(name)
-		if err == nil {
-			return acc, nil
+	if _, err := user.LookupGroupId(text); err == nil {
+		return true
+	} else if _, unknown := err.(user.UnknownGroupIdError); !unknown {
+		return true
+	}
+	return false
+}
+
+// allocateSandboxIdentity draws an unused UID/GID for one run and returns what
+// frees it again. The caller frees it once the run's processes are gone.
+func allocateSandboxIdentity() (*sandboxAccount, func(), error) {
+	span := uint64(sandboxIDMax-sandboxIDMin) + 1
+	for attempt := 0; attempt < sandboxIDAttempts; attempt++ {
+		var raw [8]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return nil, nil, fmt.Errorf("cannot draw a sandbox identity: %w", err)
 		}
-		lastErr = err
+		id := sandboxIDMin + uint32(binary.LittleEndian.Uint64(raw[:])%span)
+		sandboxIDsInUse.Lock()
+		_, busy := sandboxIDsInUse.ids[id]
+		if !busy {
+			sandboxIDsInUse.ids[id] = struct{}{}
+		}
+		sandboxIDsInUse.Unlock()
+		if busy {
+			continue
+		}
+		release := func() {
+			sandboxIDsInUse.Lock()
+			delete(sandboxIDsInUse.ids, id)
+			sandboxIDsInUse.Unlock()
+		}
+		if sandboxIDTaken(id) {
+			release()
+			continue
+		}
+		return &sandboxAccount{name: sandboxWorkerName, uid: id, gid: id}, release, nil
 	}
-	return nil, fmt.Errorf("no unprivileged sandbox user available (tried %s): %w",
-		strings.Join(defaultSandboxUsers(), ", "), lastErr)
+	return nil, nil, fmt.Errorf("no free sandbox identity after %d attempts", sandboxIDAttempts)
+}
+
+// lookupSandboxAccount returns the account an administrator named with
+// RMM_SANDBOX_USER, if any. That is a deliberate choice of one shared account
+// for every sandboxed run on the device, and it gives up the isolation between
+// concurrent runs; without it each run has its own identity
+// (allocateSandboxIdentity). Refuses any account with uid 0 or gid 0 so a
+// misconfiguration can never silently execute a sandboxed script as root.
+func lookupSandboxAccount() (*sandboxAccount, error) {
+	override := strings.TrimSpace(os.Getenv(envSandboxUser))
+	if override == "" {
+		return nil, nil
+	}
+	return resolveUnixAccount(override)
 }
 
 func resolveUnixAccount(name string) (*sandboxAccount, error) {
@@ -149,18 +221,23 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 	}
 	dropping := os.Geteuid() == 0
 	var acc *sandboxAccount
+	releaseID := func() {}
 	if dropping {
 		var err error
 		acc, err = lookupSandboxAccount()
+		if err == nil && acc == nil {
+			acc, releaseID, err = allocateSandboxIdentity()
+		}
 		if err != nil {
 			return nil, -1, fmt.Errorf("sandboxed execution unavailable: %w", err)
 		}
 	}
 	jobDir, err := os.MkdirTemp(sandboxTempBase(dropping), "openrmm-sandbox-*")
 	if err != nil {
+		releaseID()
 		return nil, -1, fmt.Errorf("cannot create sandbox temp directory: %w", err)
 	}
-	cleanupDir := func() { _ = os.RemoveAll(jobDir) }
+	cleanupDir := func() { _ = os.RemoveAll(jobDir); releaseID() }
 	if err := os.Chmod(jobDir, 0o700); err != nil {
 		cleanupDir()
 		return nil, -1, fmt.Errorf("cannot lock sandbox temp directory: %w", err)
