@@ -29,7 +29,7 @@ func TestAutonomousDispatchAuthorizationIntegration(t *testing.T) {
 		}
 	}
 	release()
-	job := &models.Job{Autonomy: models.AutonomyPreapproved, ScriptID: &sc.ID, Shell: sc.Shell, Script: sc.Body}
+	job := &models.Job{Autonomy: models.AutonomyPreapproved, ScriptID: &sc.ID, Shell: sc.Shell, Script: sc.Body, ExecutionMode: sc.ExecutionMode}
 	sends := 0
 	send := func() bool { sends++; return true }
 	if sent, err := st.WithAutonomousDispatch(ctx, job, hash, send); err != nil || !sent || sends != 1 {

@@ -43,7 +43,7 @@ func newCheckTaskFixture(t *testing.T, onWarning bool) *checkTaskFixture {
 	js := jobs.New(st, live).WithSettings(&config.Config{SettingsEncryptionKey: "synthetic-check-failure-task-key"})
 	f := &checkTaskFixture{t: t, ctx: ctx, st: st, s: New(st, live, js, nil)}
 	var err error
-	if f.agent, err = st.CreateAgent(ctx, "check-task-agent", "linux", "amd64", models.MinAgentVersionCheckVars, "hash", nil, nil); err != nil {
+	if f.agent, err = st.CreateAgent(ctx, "check-task-agent", "linux", "amd64", models.MinAgentVersionExecutionMode, "hash", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.frames = live.Add(f.agent.ID, func() {})

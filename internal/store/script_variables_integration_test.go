@@ -408,7 +408,7 @@ func TestScriptVariableDispatchLocksAndRechecksScopeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	scriptID := sc.ID
-	j := &models.Job{AgentID: agent.ID, Autonomy: models.AutonomyPreapproved, ScriptID: &scriptID, Shell: sc.Shell, Script: sc.Body, Variables: sc.Variables}
+	j := &models.Job{AgentID: agent.ID, Autonomy: models.AutonomyPreapproved, ScriptID: &scriptID, Shell: sc.Shell, Script: sc.Body, Variables: sc.Variables, ExecutionMode: sc.ExecutionMode}
 	if sent, err := st.WithAutonomousDispatch(ctx, j, sc.ContentHash, send, revisionA); err == nil || sent || sends != 0 {
 		t.Fatal("autonomy bypassed variable scope guard")
 	}

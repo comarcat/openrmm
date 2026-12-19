@@ -138,7 +138,7 @@ func newAutonomyFixture(t *testing.T) autonomyFixture {
 	stub.js = js
 	return autonomyFixture{
 		ctx: ctx, st: st, js: js, agentRPC: stub,
-		device:   agent("dev", "0.10.0", models.AgentOnline, mineSite.ID),
+		device:   agent("dev", models.MinAgentVersionExecutionMode, models.AgentOnline, mineSite.ID),
 		oldAgent: agent("old", "0.9.0", models.AgentOnline, mineSite.ID),
 		offline:  agent("off", "0.10.0", models.AgentOffline, mineSite.ID),
 		outside:  agent("out", "0.10.0", models.AgentOnline, theirSite.ID),
