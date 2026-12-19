@@ -34,9 +34,10 @@ jobs:
           fetch-depth: 0
       # Here rather than in a job of its own: every run passes through this job,
       # and a workflow that breaks one of these rules should not run the rest.
-      - name: Workflow policy (release isolation, pinned actions)
+      - name: Workflow policy (release isolation, pinned actions, one pin per image)
         run: |
           python3 .github/scripts/check-workflow-policy.py
+          python3 .github/scripts/check-image-pins.py
           python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - id: filter
         name: Work out which areas the change touches
@@ -63,7 +64,7 @@ jobs:
           # CAN is worth the ten minutes: both defects found on main the first
           # time these ran — an ad-hoc bundle having no designated requirement,
           # and chown rejecting nobody's uid on BSD — were in files matched here.
-          has '(^cmd/agent/servicecheck(_test)?\.go$|^internal/protocol/servicecheck(_test)?\.go$|_darwin\.(go|m)$|^cmd/rmm-remote/macapp/|^scripts/build-macos-bundle\.sh$|^scripts/test-install-migration\.sh$|^deploy/public/(install|uninstall)\.sh$)' && macos=true
+          has '(^cmd/agent/servicecheck(_test)?\.go$|^internal/protocol/servicecheck(_test)?\.go$|_darwin\.(go|m)$|^cmd/rmm-remote/macapp/|^scripts/build-macos-bundle\.sh$|^scripts/sign-macos-agent\.sh$|^scripts/test-install-migration\.sh$|^deploy/public/(install|uninstall)\.sh$)' && macos=true
           has '^openrmm/'                                          && frontend=true
           has '^(deploy/public/install\.|deploy/ops/|scripts/|cmd/agent/|internal/protocol/)' && installers=true
           has '^(Dockerfile$|\.dockerignore$|deploy/)'             && docker=true
@@ -207,6 +208,40 @@ jobs:
           ls -la dist/
       - run: dist/rmm-remote-darwin-arm64 -print-version
       - run: file dist/rmm-remote-darwin-amd64
+      # The release signs the macOS agents under io.openrmm.agent so an MDM
+      # profile can grant them Full Disk Access; this is the same make target.
+      - name: Build and sign the macOS agents
+        run: |
+          set -eux
+          make agent-dist-darwin
+          for arch in arm64 amd64; do
+            codesign -dvv "deploy/public/rmm-agent-darwin-$arch" > "$RUNNER_TEMP/agent-$arch" 2>&1
+            grep -q 'Identifier=io.openrmm.agent' "$RUNNER_TEMP/agent-$arch"
+            codesign --verify --strict -R='identifier "io.openrmm.agent"' "deploy/public/rmm-agent-darwin-$arch"
+            # With the repository's identity, the failure worth catching is the
+            # one the bundle check below catches: a silent fall back to ad hoc.
+            # The agent still builds and verifies, but an MDM grant written for
+            # the certificate would no longer cover it.
+            if [ "$HAS_APPLE_SIGNING" = true ]; then
+              if grep -q 'Signature=adhoc' "$RUNNER_TEMP/agent-$arch"; then
+                echo "rmm-agent-darwin-$arch is ad-hoc signed: the identity was not used" >&2
+                exit 1
+              fi
+              codesign -d -r- "deploy/public/rmm-agent-darwin-$arch" > "$RUNNER_TEMP/agent-$arch.req" 2>&1
+              grep -qE 'certificate (root|leaf)' "$RUNNER_TEMP/agent-$arch.req"
+              if grep -q 'cdhash' "$RUNNER_TEMP/agent-$arch.req"; then
+                echo "rmm-agent-darwin-$arch's requirement is bound to this build, not to the certificate" >&2
+                exit 1
+              fi
+            fi
+            # The variant for Macs installed with --macos-bundle adhoc.
+            codesign -dvv "deploy/public/rmm-agent-darwin-$arch.adhoc" > "$RUNNER_TEMP/agent-$arch.adhoc" 2>&1
+            grep -q 'Signature=adhoc' "$RUNNER_TEMP/agent-$arch.adhoc"
+            codesign --verify --strict -R='identifier "io.openrmm.agent"' "deploy/public/rmm-agent-darwin-$arch.adhoc"
+          done
+          file -b deploy/public/rmm-agent-darwin-amd64 | grep -q 'x86_64'
+          # The signed agent still starts: -h prints its usage without a server.
+          deploy/public/rmm-agent-darwin-arm64 -h 2>&1 | grep -q -- '-server'
       - name: Both slices start on macOS 12
         run: |
           set -eux
@@ -273,6 +308,14 @@ jobs:
         with:
           name: rmm-remote-darwin
           path: dist/rmm-remote-darwin-*
+          retention-days: 7
+      # The signed agents as well, so a build can be tried on a real Mac before
+      # a release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rmm-agent-darwin
+          path: deploy/public/rmm-agent-darwin-*
+          if-no-files-found: error
           retention-days: 7
       - name: Remove the signing keychain
         if: always() && env.HAS_APPLE_SIGNING == 'true'
@@ -503,7 +546,7 @@ jobs:
           docker compose --env-file deploy/.env.example -f deploy/docker-compose.prod.yml config --quiet
       - name: Validate nginx configurations
         run: |
-          image='nginx:1.27.5-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10'
+          image='nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce'
           docker run --rm --add-host server:127.0.0.1 -v "$PWD/deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro" "$image" nginx -t
           docker run --rm --add-host server:127.0.0.1 -e OPENRMM_BASE_PATH=/ -e EDGE_SUBNET=172.30.240.0/24 -e OPENRMM_TRUSTED_PROXY=127.0.0.1 -e NGINX_ENVSUBST_FILTER='^(OPENRMM_BASE_PATH|EDGE_SUBNET|OPENRMM_TRUSTED_PROXY)$' -v "$PWD/deploy/nginx.prod.conf:/etc/nginx/templates/default.conf.template:ro" "$image" nginx -t
       # The published images, run the way deploy/QUICKSTART.md runs them: the
@@ -573,6 +616,76 @@ jobs:
         run: |
           docker compose -f docker-compose.prod.yml -f docker-compose.images.yml ps -a
           docker compose -f docker-compose.prod.yml -f docker-compose.images.yml logs --no-color --tail 80
+
+  # The images this tree builds, started the way deploy/README-production.md
+  # starts them from source. deployment-config runs the last release's
+  # published images, and container-scan only scans these, so nothing else
+  # starts the frontend or the server a change builds: a new nginx base that
+  # read the configuration differently, ran as another user or dropped a
+  # header would first show on a real deployment.
+  source-build:
+    name: Source-built stack (deploy/README-production.md)
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and start the stack from source
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          RELEASE_KEY=$(sed -n 's/^RMM_UPDATE_PUBLIC_KEY=\([A-Za-z0-9+/=]\{44\}\)$/\1/p' QUICKSTART.md)
+          test -n "$RELEASE_KEY"
+          cp .env.example .env
+          sed -i "s|^RMM_UPDATE_PUBLIC_KEY=.*|RMM_UPDATE_PUBLIC_KEY=$RELEASE_KEY|" .env
+          ops/provision-secrets.sh >/dev/null
+          docker compose -f docker-compose.prod.yml config --quiet
+          docker compose -f docker-compose.prod.yml up -d --build --wait --wait-timeout 600
+      - name: The source-built stack answers on every door
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          compose=(docker compose -f docker-compose.prod.yml)
+          # The frontend runs the nginx the pins name (check-image-pins.py keeps
+          # the Dockerfile and the Compose default together), as uid 101.
+          want=$(sed -n 's/^ARG NGINX_IMAGE=nginx:\([0-9][0-9.]*\)-alpine@sha256:[0-9a-f]\{64\}$/\1/p' ../Dockerfile)
+          test -n "$want"
+          version=$("${compose[@]}" exec -T frontend nginx -v 2>&1)
+          [[ $version == "nginx version: nginx/$want" ]] || { echo "frontend runs '$version', the pin says $want"; exit 1; }
+          test "$("${compose[@]}" exec -T frontend id -u)" = 101
+          curl -fsS http://127.0.0.1:8443/healthz >/dev/null
+          curl -fsS http://127.0.0.1:9443/frontend-healthz >/dev/null
+          curl -fsS http://127.0.0.1:7443/healthz >/dev/null
+          script=$(curl -fsS http://127.0.0.1:8443/install.sh)
+          [[ $script == '#!'* ]]
+          page=$(curl -fsS http://127.0.0.1:9443/index.html)
+          grep -qi '<html' <<<"$page"
+          # Rendered from nginx.prod.conf by the image's entrypoint when the
+          # container starts (envsubst), which `nginx -t` on the template skips.
+          config=$(curl -fsS http://127.0.0.1:9443/config.js)
+          grep -qF 'window.__API_BASE__ = location.origin;' <<<"$config"
+          # The headers nginx.prod.conf sets on the console, and no version in
+          # Server.
+          headers=$(curl -fsS -D - -o /dev/null http://127.0.0.1:9443/index.html | tr -d '\r')
+          for header in 'Content-Security-Policy: ' 'X-Frame-Options: DENY' 'X-Content-Type-Options: nosniff' 'Strict-Transport-Security: ' 'Cache-Control: no-store'; do
+            grep -qi "^$header" <<<"$headers" || { echo "the console answered without $header:"; printf '%s\n' "$headers"; exit 1; }
+          done
+          server=$(grep -i '^Server:' <<<"$headers")
+          [[ $server == 'Server: nginx' ]] || { echo "the console answered '$server'"; exit 1; }
+          # Through nginx to the server and PostgreSQL: the first admin.
+          code=$(curl -sS -o bootstrap.json -w '%{http_code}' -X POST http://127.0.0.1:9443/api/auth/bootstrap \
+            -H "Authorization: Bearer $(cat secrets/admin_token)" -H 'Content-Type: application/json' \
+            -d '{"username":"ci-admin","password":"Ci-Only-Password-1234!"}')
+          test "$code" = 201 || { echo "bootstrap answered $code: $(jq -r .error bootstrap.json 2>/dev/null)"; exit 1; }
+      - name: Source-built stack, state on failure
+        if: failure()
+        working-directory: deploy
+        run: |
+          docker compose -f docker-compose.prod.yml ps -a
+          docker compose -f docker-compose.prod.yml logs --no-color --tail 80
 
   container-scan:
     name: Container image vulnerability scan

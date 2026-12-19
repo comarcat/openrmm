@@ -119,11 +119,18 @@ The production edge serves `/dl/` from `/usr/share/nginx/dl`, bind-mounted from
 `./public` next to `deploy/docker-compose.prod.yml`. Place the following there
 (binary **plus its `.sig`** for every agent/sidecar):
 
-- `rmm-agent-<os>-<arch>` + `.sig`
-- `rmm-remote-<os>-<arch>` + `.sig`
-- `SHA256SUMS` + `SHA256SUMS.sig`
+- `rmm-agent-<os>-<arch>` + `.sig`, and for macOS also
+  `rmm-agent-darwin-<arch>.adhoc` + `.sig`
+- `rmm-remote-<os>-<arch>` + `.sig`, and for macOS also the bundles
+  `rmm-remote-darwin-<arch>.app.tar.gz` and
+  `rmm-remote-darwin-<arch>.adhoc.app.tar.gz`, each + `.sig`
+- `SHA256SUMS` + `SHA256SUMS.sig` + `SHA256SUMS.p256.sig`
 - `install.sh`, `install.ps1`
 - `SBOM.spdx.json`
+
+A Mac installed with `--macos-bundle adhoc` fetches only the `.adhoc` names.
+When they are missing, its update check finds nothing and it stays on the build
+it has.
 
 Procedure:
 

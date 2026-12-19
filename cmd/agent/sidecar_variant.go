@@ -8,13 +8,19 @@ import (
 	"strings"
 )
 
-// A Mac fetches one of two remote-desktop bundles, built from the same binary:
+// A Mac fetches one of two remote-desktop bundles, built from the same binary,
+// and one of two agent builds, likewise:
 //
 //   - signed, the default: carries the project's code-signing certificate, so
 //     macOS recognises every update as the same application and the privacy
 //     grants an operator gave survive it;
 //   - adhoc: depends on no certificate at all, at the price of macOS treating
 //     each update as a new application and asking for the grants again.
+//
+// One choice covers both, so a Mac that must not depend on the certificate does
+// not end up depending on it through the agent. The file keeps its original
+// name, remote-bundle, because Macs installed before the agent had variants
+// already carry it.
 //
 // The choice lives in the agent's state directory rather than in the service
 // arguments, because install.sh rewrites those on every reinstall. It has to
@@ -39,7 +45,7 @@ func readMacBundleChoice(stateDir string) string {
 	case "signed", "adhoc":
 		return choice
 	default:
-		log.Printf("remote: %s says %q, which is neither signed nor adhoc; using the signed bundle", macBundleChoiceFile, choice)
+		log.Printf("%s says %q, which is neither signed nor adhoc; using the signed variant", macBundleChoiceFile, choice)
 		return "signed"
 	}
 }
@@ -52,6 +58,20 @@ func macBundleArchive(arch, choice string) string {
 		return fmt.Sprintf("rmm-remote-darwin-%s.adhoc.app.tar.gz", arch)
 	}
 	return fmt.Sprintf("rmm-remote-darwin-%s.app.tar.gz", arch)
+}
+
+// agentArchive is the name the agent for goos/arch is published under in /dl/.
+// Only a Mac has variants: the signed one keeps the name every earlier agent
+// already asks for, and the ad-hoc one is the same build signed ad hoc.
+func agentArchive(goos, arch, choice string) string {
+	name := fmt.Sprintf("rmm-agent-%s-%s", goos, arch)
+	switch {
+	case goos == "windows":
+		return name + ".exe"
+	case goos == "darwin" && choice == "adhoc":
+		return name + ".adhoc"
+	}
+	return name
 }
 
 // Written by the bundle builder when a persistent signing identity was used.

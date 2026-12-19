@@ -97,17 +97,27 @@ jobs:
             VERSION=${{ steps.meta.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # Layer cache in the registry: without it every run recompiles the Go
-          # binary and reinstalls npm, which is most of the minutes this
-          # workflow costs.
+          # Layer cache in the Actions cache: without it every run recompiles
+          # the Go binary and reinstalls npm, which is most of the minutes this
+          # workflow costs. Each image keeps its own scope: in a shared one
+          # (the default, `buildkit`) each export replaces the index, and an
+          # image finds its build stages only when it was the last exported.
           #
           # Except on a release tag. A tag run can read the cache that branch
           # runs wrote, so a released image would otherwise ship layers (the
           # npm install, the frontend build) that this run never built. A
           # release image is built from scratch and leaves no cache behind.
           no-cache: ${{ startsWith(github.ref, 'refs/tags/') }}
-          cache-from: ${{ !startsWith(github.ref, 'refs/tags/') && 'type=gha' || '' }}
-          cache-to: ${{ !startsWith(github.ref, 'refs/tags/') && 'type=gha,mode=max' || '' }}
+          cache-from: ${{ !startsWith(github.ref, 'refs/tags/') && format('type=gha,scope={0}', matrix.target) || '' }}
+          cache-to: ${{ !startsWith(github.ref, 'refs/tags/') && format('type=gha,mode=max,scope={0}', matrix.target) || '' }}
+          # The stage the image ships is always rebuilt; only the build stages
+          # it copies from (the Go binary, the console bundle) come from the
+          # cache. Its `apk upgrade` gives a different answer whenever Alpine
+          # publishes a fix, but nothing it reads changes, so a cached copy
+          # would be kept until the base image's digest moved: `main` images
+          # kept a busybox that Alpine had already fixed. Rebuilding the stage
+          # costs seconds.
+          no-cache-filters: ${{ matrix.target }}
           provenance: true
           sbom: true
 

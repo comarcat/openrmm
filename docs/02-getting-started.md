@@ -200,6 +200,76 @@ inheritance and rewrites the entry list (SYSTEM and Administrators full control,
 Users read and execute) on every run, which is also what repairs an endpoint
 installed by an older installer.
 
+### Full Disk Access on macOS (MDM)
+
+Scripts that read Mail, Messages, Safari or Time Machine data, or other users'
+`Library` folders, need Full Disk Access. macOS charges a launchd daemon's child
+processes to the daemon, so one grant to the agent covers every script it runs.
+An MDM (Intune, Jamf, Kandji, Mosyle and others) can give that grant with a
+Privacy Preferences Policy Control payload:
+
+| Key | Value |
+|---|---|
+| Service | `SystemPolicyAllFiles` |
+| `Identifier` | `/usr/local/libexec/openrmm/rmm-agent` |
+| `IdentifierType` | `path` |
+| `CodeRequirement` | `identifier "io.openrmm.agent"` |
+| `Authorization` | `Allow` |
+
+Release builds sign both macOS agents under the identifier `io.openrmm.agent`
+(`scripts/sign-macos-agent.sh`). The requirement therefore holds across
+self-updates, where pinning a build's `cdhash` would not. When the release is
+signed with a persistent identity, a stricter requirement can name it as well.
+Read it from an installed agent with
+`codesign -d -r- /usr/local/libexec/openrmm/rmm-agent`.
+
+Like the remote-desktop bundle, each macOS agent comes in two variants, and a
+Mac takes the one it was installed with (`install.sh --macos-bundle
+signed|adhoc`, see
+[Signing the macOS sidecar yourself](08-remote-access.md#signing-the-macos-sidecar-yourself)):
+
+| | `rmm-agent-darwin-<arch>` (`signed`, default) | `rmm-agent-darwin-<arch>.adhoc` |
+|---|---|---|
+| Signature | the project's certificate | ad hoc |
+| Identifier | `io.openrmm.agent` | `io.openrmm.agent` |
+| Full Disk Access allowed by hand in System Settings | kept across agent updates | lost at every agent update, to be allowed again |
+
+The `CodeRequirement` in the payload above names only the identifier, which
+both variants carry, as does any binary signed ad hoc under that name. Only root
+can write the agent's path, and root can already replace the agent, so this
+opens no new way in. Where every Mac takes the signed variant, name the
+certificate as well; the grant then matches the signed variant only. For the
+project's releases the requirement is:
+
+```text
+identifier "io.openrmm.agent" and certificate root = H"a2fb72d51927bc7b5157a3d4b61d89a393ddb029"
+```
+
+It is what `codesign -d -r-` prints for a signed agent, and what macOS records
+when Full Disk Access is allowed to that agent by hand. A build signed with
+another identity names that identity instead.
+
+The price of naming the certificate: if the project ever replaces it, the next
+agent update no longer meets the requirement, and the Mac loses Full Disk
+Access, without asking, until the profile names the new certificate.
+
+Switching a Mac between the variants changes the agent's identity. Full Disk
+Access allowed by hand to one variant does not apply to the other, and macOS
+can replace the entry with a denial bound to the variant that asked. macOS never
+asks for Full Disk Access: remove the agent's entry under System Settings >
+Privacy & Security > Full Disk Access and add
+`/usr/local/libexec/openrmm/rmm-agent` again. A grant from an MDM payload that
+names only the identifier covers both variants.
+
+Agents from earlier releases carry no such identifier. The Intel agent is
+unsigned, and macOS applies an MDM grant only to signed code. The Apple Silicon
+agent is signed ad hoc as `a.out`, an identifier every Go binary shares, so a
+grant that names it trusts whatever sits at that path. Builds of your own get
+the identifier from `make agent-dist-darwin`, which needs a Mac. Grants made by
+an MDM are not listed under System Settings > Privacy & Security. To check one,
+run a script on the Mac:
+`ls "/Library/Application Support/com.apple.TCC/" >/dev/null && echo yes`.
+
 ## Removing an agent
 
 Run [`uninstall.sh`](../deploy/public/uninstall.sh) (Linux/macOS, served at
