@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/user"
@@ -147,7 +148,39 @@ func resolveUnixAccount(name string) (*sandboxAccount, error) {
 	if uid == 0 || gid == 0 {
 		return nil, fmt.Errorf("sandbox account %q has root uid/gid (%d:%d); refusing to run sandboxed script as root", name, uid, gid)
 	}
+	if _, err := unixIDToInt(uid); err != nil {
+		return nil, fmt.Errorf("sandbox account %q: %w", name, err)
+	}
+	if _, err := unixIDToInt(gid); err != nil {
+		return nil, fmt.Errorf("sandbox account %q: %w", name, err)
+	}
 	return &sandboxAccount{name: u.Username, uid: uid, gid: gid}, nil
+}
+
+// unixIDToInt converts an id to the int os.Chown takes. An id above MaxInt32
+// would turn negative where int is 32 bits, and chown reads -1 as "leave the
+// owner as it is", so such an id is refused instead of converted. The per-run
+// identities (allocateSandboxIdentity) are well below the limit; the one
+// account that records an id above it is macOS "nobody" (-2), which an
+// administrator would have to name with RMM_SANDBOX_USER.
+func unixIDToInt(id uint32) (int, error) {
+	if id > math.MaxInt32 {
+		return 0, fmt.Errorf("account id %d is above %d, which a sandboxed run does not support", id, math.MaxInt32)
+	}
+	return int(id), nil
+}
+
+// chownToAccount hands path to the sandbox account.
+func chownToAccount(path string, acc *sandboxAccount) error {
+	uid, err := unixIDToInt(acc.uid)
+	if err != nil {
+		return err
+	}
+	gid, err := unixIDToInt(acc.gid)
+	if err != nil {
+		return err
+	}
+	return os.Chown(path, uid, gid)
 }
 
 // parseUnixID parses a passwd uid/gid string into uint32. macOS records
@@ -243,7 +276,7 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 		return nil, -1, fmt.Errorf("cannot lock sandbox temp directory: %w", err)
 	}
 	if acc != nil {
-		if err := os.Chown(jobDir, int(acc.uid), int(acc.gid)); err != nil {
+		if err := chownToAccount(jobDir, acc); err != nil {
 			cleanupDir()
 			return nil, -1, fmt.Errorf("cannot assign sandbox temp directory ownership: %w", err)
 		}
@@ -255,7 +288,7 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 		return nil, code, err
 	}
 	if acc != nil && stagedPath != "" {
-		if err := os.Chown(stagedPath, int(acc.uid), int(acc.gid)); err != nil {
+		if err := chownToAccount(stagedPath, acc); err != nil {
 			rmStage()
 			cleanupDir()
 			return nil, -1, fmt.Errorf("cannot assign staged script ownership: %w", err)

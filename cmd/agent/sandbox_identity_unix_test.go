@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"math"
 	"os"
 	"runtime"
 	"strings"
@@ -174,6 +175,22 @@ func TestSandboxStartHintOnlyForAnIdentityRefusal(t *testing.T) {
 	for _, err := range []error{nil, &os.PathError{Op: "fork/exec", Path: "x", Err: syscall.ENOENT}, errors.New("boom")} {
 		if hint := sandboxStartHint(err); hint != "" {
 			t.Errorf("%v got an unrelated hint %q", err, hint)
+		}
+	}
+}
+
+func TestUnixIDToIntRefusesWhatChownCouldReadAsNoChange(t *testing.T) {
+	for _, id := range []uint32{1, 1000, sandboxIDMin, sandboxIDMax, math.MaxInt32} {
+		got, err := unixIDToInt(id)
+		if err != nil || got != int(id) || got < 0 {
+			t.Errorf("id %d: got %d, %v; want it unchanged", id, got, err)
+		}
+	}
+	// 4294967294 is macOS "nobody" (-2) and 4294967295 is (uid_t)-1, which chown
+	// reads as "leave the owner alone": neither may reach os.Chown.
+	for _, id := range []uint32{math.MaxInt32 + 1, 4294967294, 4294967295} {
+		if _, err := unixIDToInt(id); err == nil {
+			t.Errorf("id %d was accepted", id)
 		}
 	}
 }

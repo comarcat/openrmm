@@ -99,7 +99,8 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
   and UID/GID `0` is never used.
 - `RMM_SANDBOX_USER` names one account instead, shared by every sandboxed run on
   the device. That is a deliberate choice and gives up the isolation between
-  concurrent runs. An account that resolves to UID or GID `0` is refused.
+  concurrent runs. An account that resolves to UID or GID `0`, or to an id above
+  `2147483647` (macOS `nobody` is recorded as `-2`), is refused.
 - Sets `PR_SET_NO_NEW_PRIVS` so setuid/setgid binaries and file capabilities
   cannot elevate the worker.
 - Stages the script and sets `HOME` and `TMPDIR` inside an isolated `0700`
