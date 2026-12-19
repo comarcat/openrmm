@@ -174,3 +174,40 @@ func TestSandboxedWindowsConstrainedLanguageAndOrphanKill(t *testing.T) {
 		}
 	}
 }
+
+// A sandboxed PowerShell must run its first command. .NET lists every folder on
+// the way to the current directory when it expands a short name, so the
+// directories above the job directory have to be listable by the restricted
+// token; they were not under a profile temp directory (RUNNER~1), and the
+// worker failed with "access denied" on its own working directory.
+func TestSandboxedWindowsCommandsResolveFromTheJobDirectory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
+		Shell: "powershell",
+		Script: `Write-Output "first-command-ok"
+$null = (& whoami)
+Write-Output ("CWD=" + [System.Environment]::CurrentDirectory)`,
+		Mode: protocol.ExecSandboxed,
+	})
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "first-command-ok") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	tu, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := windowsSandboxBase(tu.User.Sid.String())
+	if err != nil {
+		t.Fatalf("sandbox base: %v", err)
+	}
+	var cwd string
+	for _, line := range strings.Split(stdout, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "CWD="); ok {
+			cwd = v
+		}
+	}
+	if !strings.HasPrefix(strings.ToLower(cwd), strings.ToLower(base)) {
+		t.Errorf("the job ran in %q, outside the sandbox base %q", cwd, base)
+	}
+}

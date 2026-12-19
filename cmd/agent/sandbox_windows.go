@@ -56,6 +56,80 @@ func newJobSandboxSID() (*windows.SID, error) {
 	return windows.StringToSid(text)
 }
 
+// windowsSandboxBase returns the directory the per-job directories are created
+// in, preparing it first.
+//
+// It is not the user's temporary directory. A restricted token passes an access
+// check only if one of its restricting SIDs is granted too, and the folders
+// above a profile or system temp directory (C:\Users\<name>, C:\Windows\Temp)
+// grant nothing to them, so the worker could not list them. .NET lists every
+// folder on the way to the current directory when it expands a short name such
+// as RUNNER~1, so PowerShell failed at its first command with "access denied"
+// on its own working directory. This directory grants BUILTIN\Users only
+// read and list on itself, which is what the walk needs; each job directory
+// below it carries its own protected ACL, so nothing here exposes a job.
+//
+// A directory somebody else created first is refused rather than trusted.
+func windowsSandboxBase(currentUserSID string) (string, error) {
+	root, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil || root == "" {
+		root = os.Getenv("ProgramData")
+	}
+	if root == "" {
+		return "", fmt.Errorf("cannot locate the ProgramData folder")
+	}
+	base := filepath.Join(root, "OpenRMM", "sandbox")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", fmt.Errorf("cannot create %s: %w", base, err)
+	}
+
+	owner, err := windows.GetNamedSecurityInfo(base, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return "", fmt.Errorf("cannot read the owner of %s: %w", base, err)
+	}
+	ownerSID, _, err := owner.Owner()
+	if err != nil || ownerSID == nil {
+		return "", fmt.Errorf("cannot read the owner of %s: %v", base, err)
+	}
+	trusted := false
+	for _, wk := range []windows.WELL_KNOWN_SID_TYPE{windows.WinLocalSystemSid, windows.WinBuiltinAdministratorsSid} {
+		if sid, err := windows.CreateWellKnownSid(wk); err == nil && ownerSID.Equals(sid) {
+			trusted = true
+		}
+	}
+	if sid, err := windows.StringToSid(currentUserSID); err == nil && ownerSID.Equals(sid) {
+		trusted = true
+	}
+	if !trusted {
+		return "", fmt.Errorf("%s is owned by %s, not by this agent, SYSTEM or Administrators; refusing to use it", base, ownerSID)
+	}
+
+	var sddl strings.Builder
+	sddl.WriteString("D:P(A;;FA;;;SY)(A;;FA;;;BA)")
+	if !strings.EqualFold(currentUserSID, "S-1-5-18") && !strings.EqualFold(currentUserSID, "S-1-5-32-544") {
+		sddl.WriteString("(A;;FA;;;")
+		sddl.WriteString(currentUserSID)
+		sddl.WriteString(")")
+	}
+	// 0x1200a9 is FILE_GENERIC_READ|FILE_GENERIC_EXECUTE: list, traverse, read
+	// attributes. No inheritance flag, so it applies to this directory alone.
+	sddl.WriteString("(A;;0x1200a9;;;BU)")
+	sd, err := windows.SecurityDescriptorFromString(sddl.String())
+	if err != nil {
+		return "", fmt.Errorf("build sandbox base descriptor: %w", err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return "", fmt.Errorf("read sandbox base DACL: %w", err)
+	}
+	if err := windows.SetNamedSecurityInfo(base, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil, nil, dacl, nil); err != nil {
+		return "", fmt.Errorf("apply sandbox base ACL: %w", err)
+	}
+	return base, nil
+}
+
 // lockWindowsSandboxDir sets a protected DACL granting full control only to
 // SYSTEM, Administrators, the current process user, and this job's unique SID,
 // together with a Low Integrity mandatory label so the Low Integrity worker
@@ -293,7 +367,12 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 	if err != nil {
 		return nil, -1, fmt.Errorf("sandboxed execution unavailable: %w", err)
 	}
-	jobDir, err := os.MkdirTemp("", "openrmm-sandbox-*")
+	base, err := windowsSandboxBase(currentUserSID)
+	if err != nil {
+		token.Close()
+		return nil, -1, fmt.Errorf("sandboxed execution unavailable: %w", err)
+	}
+	jobDir, err := os.MkdirTemp(base, "openrmm-sandbox-*")
 	if err != nil {
 		token.Close()
 		return nil, -1, fmt.Errorf("cannot create sandbox temp directory: %w", err)

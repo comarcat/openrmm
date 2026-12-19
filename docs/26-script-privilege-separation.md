@@ -145,6 +145,16 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     per-job random SID, plus a Low Integrity SACL (`S:(ML;OICI;NW;;;LW)`),
     isolating concurrent jobs from one another and wiping the directory on
     exit.
+  - Creates that directory under `%ProgramData%\OpenRMM\sandbox`, not under the
+    user's or `SYSTEM`'s temporary folder. A restricted token must be granted
+    through one of its restricting SIDs as well, and the folders above a profile
+    or system temp directory grant nothing to them. .NET lists each of those
+    folders to expand a short name such as `RUNNER~1`, so PowerShell failed on
+    its first command with "access denied" on its own working directory. The
+    base directory grants `BUILTIN\Users` only read and list on itself, and
+    each job directory below it keeps its own protected ACL. The agent refuses a
+    base directory owned by anyone other than itself, `SYSTEM` or
+    `Administrators`.
 - **Opt-in PowerShell `ConstrainedLanguageMode` (`constrained_language: true`):**
   sets `__PSLockdownPolicy=4` in the sandboxed PowerShell environment (placed
   last and reserved in `internal/scriptvars` so script variables cannot shadow
