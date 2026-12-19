@@ -21,7 +21,7 @@ func (c *countingSender) Send(string, []byte) bool { c.n.Add(1); return true }
 // recorded as rejected and was sent to the device anyway.
 func TestApproveAndRejectRaceHasOneWinnerIntegration(t *testing.T) {
 	e := newSMTPE2E(t)
-	agent, err := e.store.CreateAgent(e.ctx, "race", "linux", "amd64", "1", "tok-race-"+uuid.NewString()[:8], nil, nil)
+	agent, err := e.store.CreateAgent(e.ctx, "race", "linux", "amd64", models.MinAgentVersionExecutionMode, "tok-race-"+uuid.NewString()[:8], nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

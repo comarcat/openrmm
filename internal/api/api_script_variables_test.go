@@ -204,7 +204,7 @@ func TestScriptVariablesJobLifecycleE2EIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, err := f.store.CreateAgent(ctx, "E2E-PC", "linux", "amd64", "0.11.0", "synthetic-agent-token", &site.ID, nil)
+	agent, err := f.store.CreateAgent(ctx, "E2E-PC", "linux", "amd64", models.MinAgentVersionExecutionMode, "synthetic-agent-token", &site.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

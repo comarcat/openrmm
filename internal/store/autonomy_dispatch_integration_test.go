@@ -21,7 +21,7 @@ func TestAutonomousDispatchAuthorizationIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash := models.ScriptContentHash(sc.Shell, sc.Body, sc.Params)
+	hash := sc.ContentHashNow()
 	release := func() {
 		t.Helper()
 		if err := st.SetScriptAIRelease(ctx, sc.ID, "admin", hash, sc.UpdatedAt); err != nil {

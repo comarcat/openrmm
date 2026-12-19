@@ -282,7 +282,7 @@ func (f autonomyFixture) releasedScript(t *testing.T, body string, params []mode
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.st.SetScriptAIRelease(f.ctx, sc.ID, "admin-releaser", models.ScriptContentHash(sc.Shell, sc.Body, sc.Params), sc.UpdatedAt); err != nil {
+	if err := f.st.SetScriptAIRelease(f.ctx, sc.ID, "admin-releaser", sc.ContentHashNow(), sc.UpdatedAt); err != nil {
 		t.Fatal(err)
 	}
 	sc, err = f.st.GetScript(f.ctx, sc.ID)
@@ -354,7 +354,7 @@ func TestEditingAReleasedScriptRevokesIt(t *testing.T) {
 	if _, err := f.st.UpdateScript(f.ctx, &models.Script{ID: stale.ID, Name: stale.Name, Shell: stale.Shell, Body: "Get-Date -Format o"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.st.SetScriptAIRelease(f.ctx, stale.ID, "admin", models.ScriptContentHash(stale.Shell, stale.Body, nil), stale.UpdatedAt); err != store.ErrConflict {
+	if err := f.st.SetScriptAIRelease(f.ctx, stale.ID, "admin", stale.ContentHashNow(), stale.UpdatedAt); err != store.ErrConflict {
 		t.Fatalf("stale release = %v", err)
 	}
 }

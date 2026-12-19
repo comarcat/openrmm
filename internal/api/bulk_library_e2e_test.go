@@ -37,7 +37,7 @@ func TestBulkDeployLibraryScriptE2EIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		a, err := f.store.CreateAgent(ctx, host, "linux", "amd64", "0.11.0", "synthetic-token-"+host, &s.ID, nil)
+		a, err := f.store.CreateAgent(ctx, host, "linux", "amd64", models.MinAgentVersionExecutionMode, "synthetic-token-"+host, &s.ID, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

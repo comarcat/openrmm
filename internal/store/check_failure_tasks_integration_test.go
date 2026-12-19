@@ -32,7 +32,7 @@ func newCheckTaskStoreFixture(t *testing.T) *checkTaskStoreFixture {
 	t.Cleanup(cancel)
 	f := &checkTaskStoreFixture{t: t, ctx: ctx, st: newIsolatedStore(t, "check_failure_tasks", url)}
 	var err error
-	if f.agent, err = f.st.CreateAgent(ctx, "SRV-"+uuid.NewString()[:8], "windows", "amd64", models.MinAgentVersionCheckVars, "hash-"+uuid.NewString(), nil, nil); err != nil {
+	if f.agent, err = f.st.CreateAgent(ctx, "SRV-"+uuid.NewString()[:8], "windows", "amd64", models.MinAgentVersionExecutionMode, "hash-"+uuid.NewString(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if f.check, err = f.st.CreateCheck(ctx, &models.Check{Attachments: models.OnAgent(&f.agent.ID), Type: models.CheckScript,

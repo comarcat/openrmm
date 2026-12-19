@@ -368,7 +368,7 @@ func TestScriptVariableDispatchLocksAndRechecksScopeIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, err := st.CreateAgent(ctx, "PC", "linux", "amd64", "0.11.0", "synthetic-token", &sa.ID, nil)
+	agent, err := st.CreateAgent(ctx, "PC", "linux", "amd64", models.MinAgentVersionExecutionMode, "synthetic-token", &sa.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

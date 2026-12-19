@@ -104,7 +104,7 @@ func TestAutonomyStoreIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		hash := models.ScriptContentHash(sc.Shell, sc.Body, sc.Params)
+		hash := sc.ContentHashNow()
 		if err := st.SetScriptAIRelease(ctx, sc.ID, "admin", hash, sc.UpdatedAt); err != nil {
 			t.Fatal(err)
 		}

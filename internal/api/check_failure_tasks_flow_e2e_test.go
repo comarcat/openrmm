@@ -108,7 +108,7 @@ func TestCheckFailureTaskEndToEnd(t *testing.T) {
 	_, pub, err := e2e.GenerateKeyPair()
 	must(err)
 	send(protocol.MsgRegister, protocol.RegisterReq{EnrollToken: enrollTok, Hostname: "spooler-host", OS: "linux", Arch: "amd64",
-		Version: models.MinAgentVersionCheckVars, DevicePublicKey: pub})
+		Version: models.MinAgentVersionExecutionMode, DevicePublicKey: pub})
 	go func() {
 		for {
 			_, raw, err := conn.ReadMessage()
