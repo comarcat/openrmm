@@ -124,19 +124,33 @@ func TestSandboxedWindowsConstrainedLanguageAndOrphanKill(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Security regression: ConstrainedLanguageMode blocks arbitrary .NET calls
-	// while allowing basic Write-Output.
+	// Security regression: ConstrainedLanguageMode refuses to create objects of
+	// arbitrary .NET types (reading a static property is still allowed, so the
+	// probe creates an object instead). The probe prints its own marker so the
+	// result does not depend on how the shell maps errors to an exit code.
+	const typeProbe = `try { $null = New-Object System.Net.WebClient -ErrorAction Stop; Write-Output "TYPE_ALLOWED" } catch { Write-Output "TYPE_BLOCKED" }`
 	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
 		Shell:               "powershell",
-		Script:              `Write-Output ("MODE=" + $ExecutionContext.SessionState.LanguageMode); [System.Environment]::MachineName`,
+		Script:              `Write-Output ("MODE=" + $ExecutionContext.SessionState.LanguageMode); ` + typeProbe,
 		Mode:                protocol.ExecSandboxed,
 		ConstrainedLanguage: true,
 	})
 	if !strings.Contains(stdout, "MODE=ConstrainedLanguage") {
 		t.Errorf("expected ConstrainedLanguage mode, got code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
-	if code == 0 {
-		t.Errorf("arbitrary .NET type access succeeded under ConstrainedLanguageMode: stdout=%q", stdout)
+	if !strings.Contains(stdout, "TYPE_BLOCKED") || strings.Contains(stdout, "TYPE_ALLOWED") {
+		t.Errorf("arbitrary .NET type creation was not refused under ConstrainedLanguageMode: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	// Control: the same probe without the opt-in is allowed, so the refusal
+	// above comes from the language mode and not from the sandbox itself.
+	code, stdout, stderr = runScriptSpec(ctx, scriptSpec{
+		Shell:  "powershell",
+		Script: typeProbe,
+		Mode:   protocol.ExecSandboxed,
+	})
+	if code != 0 || !strings.Contains(stdout, "TYPE_ALLOWED") {
+		t.Errorf("type probe without ConstrainedLanguage should succeed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 
 	// Legitimate control: basic cmdlet succeeds under ConstrainedLanguageMode.
