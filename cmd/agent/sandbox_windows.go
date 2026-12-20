@@ -35,6 +35,13 @@ const (
 	lowIntegritySIDText = "S-1-16-4096"
 )
 
+// constrainedLanguagePrefix is the first statement of a sandboxed PowerShell
+// script that asked for ConstrainedLanguageMode. Lowering the language mode is
+// allowed from FullLanguage and cannot be undone inside the session. The
+// __PSLockdownPolicy environment variable does not do this: Windows PowerShell
+// ignores it unless it is set for the whole machine.
+const constrainedLanguagePrefix = "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n"
+
 // runSandboxExec is unused on Windows: token restriction, Low Integrity, and
 // Job Object containment are applied directly by the parent before resuming
 // the suspended child process.
@@ -310,8 +317,7 @@ func createWindowsSandboxToken(jobSID *windows.SID) (windows.Token, string, erro
 
 // sandboxWindowsEnv builds a sanitized environment for a Windows sandboxed
 // script: keeps essential OS variables, redirects TEMP/TMP/profile to jobDir,
-// strips agent RMM_* settings, and optionally enables PowerShell
-// ConstrainedLanguageMode (__PSLockdownPolicy=4).
+// and strips agent RMM_* settings.
 func sandboxWindowsEnv(jobDir string, spec scriptSpec) []string {
 	parent := os.Environ()
 	allow := []string{
@@ -341,12 +347,6 @@ func sandboxWindowsEnv(jobDir string, spec scriptSpec) []string {
 		env = append(env, "PYTHONIOENCODING=utf-8")
 	}
 	env = append(env, spec.Env...)
-	if spec.Shell == "powershell" && spec.ConstrainedLanguage {
-		// __PSLockdownPolicy=4 activates PowerShell ConstrainedLanguageMode
-		// from engine startup before the first line of the script parses.
-		// Placed last so nothing in spec.Env can shadow it.
-		env = append(env, "__PSLockdownPolicy=4")
-	}
 	return env
 }
 
@@ -385,7 +385,11 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 		cleanupAll()
 		return nil, -1, fmt.Errorf("sandboxed execution unavailable: %w", err)
 	}
-	binPath, argv, _, rmStage, code, err := resolveShellCommand(spec.Shell, spec.Script, jobDir, len(spec.Env))
+	script := spec.Script
+	if spec.Shell == "powershell" && spec.ConstrainedLanguage {
+		script = constrainedLanguagePrefix + script
+	}
+	binPath, argv, _, rmStage, code, err := resolveShellCommand(spec.Shell, script, jobDir, len(spec.Env))
 	if err != nil {
 		cleanupAll()
 		return nil, code, err

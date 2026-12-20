@@ -41,7 +41,7 @@ tag.
     `CreateRestrictedToken` + Low Integrity (`S-1-16-4096`) + per-job SID +
     `JOB_OBJECT_UILIMIT_ALL` worker on Windows (denying reads/writes on
     `C:\ProgramData\rmm-agent` and supporting opt-in PowerShell
-    `ConstrainedLanguageMode` via `__PSLockdownPolicy=4`).
+    `ConstrainedLanguageMode` set as the first statement of the script).
   - **Endpoint-enforced local policy (`policy.json`) and offline Ed25519 script
     signing:** agents honor an administrator-managed `policy.json` (or
     `-policy-file` / `RMM_POLICY_FILE`, failing closed on bad permissions,

@@ -156,12 +156,14 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     base directory owned by anyone other than itself, `SYSTEM` or
     `Administrators`.
 - **Opt-in PowerShell `ConstrainedLanguageMode` (`constrained_language: true`):**
-  sets `__PSLockdownPolicy=4` in the sandboxed PowerShell environment (placed
-  last and reserved in `internal/scriptvars` so script variables cannot shadow
-  it). Treat it as defence in depth, not as the boundary: the language mode is
-  read at start-up from an environment variable, so a script can start another
-  PowerShell without it. The boundary is the restricted token and Low Integrity
-  level above.
+  the agent puts `$ExecutionContext.SessionState.LanguageMode =
+  'ConstrainedLanguage'` in front of the script, so the mode applies from its
+  first statement and the script cannot leave it. (The `__PSLockdownPolicy`
+  environment variable is not used: Windows PowerShell ignores it unless it is
+  set for the whole machine. The name stays reserved so script variables cannot
+  set it.) Treat the mode as defence in depth, not as the boundary: a script can
+  still start another PowerShell process, which is not constrained. The boundary
+  is the restricted token and Low Integrity level above.
 
 ## Local endpoint policy (`policy.json`)
 
