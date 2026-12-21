@@ -69,7 +69,7 @@ function LoginScreen({ onAuthed, onForgot }) {
       setStep('password');
     } finally { setBusy(false); }
   };
-  const anotherAccount = () => { setStep('who'); setPassword(''); setCode(''); setNeed2fa(false); setErr(null); };
+  const anotherAccount = () => { sessionStorage.removeItem(DEVICE_LINK_KEY); setStep('who'); setPassword(''); setCode(''); setNeed2fa(false); setErr(null); };
 
   const doLogin = async () => {
     if (busy || !username.trim() || !password) return;
@@ -387,7 +387,7 @@ function Sidebar({ route, navigate, mobileOpen, onClose }) {
             <div className="text-[12.5px] text-ink font-medium truncate">{user.username}</div>
             <div className="mt-0.5"><RoleBadge role={role} /></div>
           </div>
-          <Tip label={t('nav.signOut')}><button onClick={logout} className="text-faint hover:text-bad transition p-1"><Icon name="logout" size={16} /></button></Tip>
+          <Tip label={t('nav.signOut')}><button aria-label={t('nav.signOut')} onClick={logout} className="text-faint hover:text-bad transition p-1"><Icon name="logout" size={16} /></button></Tip>
         </div>
       </div>
     </aside>
@@ -473,12 +473,46 @@ function SupportBanner() {
   );
 }
 
+// Device IDs are UUIDs in the agents table. Keep URL input out of API paths
+// unless it has exactly that shape; the server remains responsible for scope.
+function validDeviceLink(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+const DEVICE_LINK_KEY = 'rmm-pending-device-link';
+
+function savePendingDeviceLink(browser) {
+  const params = new URLSearchParams(browser.location.search);
+  const id = params.get('device');
+  if (params.has('reset') || params.has('verify-email') || (params.has('device') && !validDeviceLink(id))) browser.sessionStorage.removeItem(DEVICE_LINK_KEY);
+  else if (validDeviceLink(id)) browser.sessionStorage.setItem(DEVICE_LINK_KEY, id.toLowerCase());
+}
+
+function deviceLinkRoute(search, sessionStorage) {
+  const params = new URLSearchParams(search);
+  const id = params.get('device') || sessionStorage?.getItem(DEVICE_LINK_KEY);
+  return validDeviceLink(id) ? { name: 'devices', params: { deviceId: id.toLowerCase() } } : { name: 'dashboard', params: {} };
+}
+
+function removeDeviceLink(browser) {
+  const url = new URL(browser.location.href);
+  url.searchParams.delete('device');
+  browser.history.replaceState(null, '', url.pathname + url.search + url.hash);
+}
+
 function Shell() {
   const { can } = useAuth();
-  const [route, setRoute] = useState({ name: 'dashboard', params: {} });
+  const [route, setRoute] = useState(() => deviceLinkRoute(location.search, sessionStorage));
   const [theme, setTheme] = useState(() => localStorage.getItem('rmm-theme') || 'dark');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const navigate = (name, params = {}) => { setRoute({ name, params }); setMobileNavOpen(false); };
+
+  uE(() => {
+    if (route.name === 'devices' && route.params.deviceId) {
+      removeDeviceLink(window);
+      window.sessionStorage.removeItem(DEVICE_LINK_KEY);
+    }
+  }, []);
 
   uE(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -580,23 +614,30 @@ function App() {
   // in history, or be re-sent as a Referer when the page loads anything.
   uE(() => {
     if (!resetToken && !verifyToken) return;
+    window.sessionStorage.removeItem(DEVICE_LINK_KEY);
     const url = new URL(window.location.href);
     url.searchParams.delete('reset');
     url.searchParams.delete('verify-email');
+    // Account links take precedence even after their one-time token is consumed.
+    url.searchParams.delete('device');
     window.history.replaceState({}, '', url);
   }, []);
 
   uE(() => {
-    const expired = () => setAuth(null);
+    const expired = () => { window.sessionStorage.removeItem(DEVICE_LINK_KEY); setAuth(null); };
     window.addEventListener('rmm-auth-expired', expired);
     return () => window.removeEventListener('rmm-auth-expired', expired);
+  }, []);
+
+  uE(() => {
+    savePendingDeviceLink(window);
   }, []);
 
   uE(() => {
     restoreConsoleAuth(api, window, AUTH_KEY).then(setAuth);
   }, []);
 
-  const logout = async () => { setAuth(undefined); await api.logout(); setAuth(null); };
+  const logout = async () => { window.sessionStorage.removeItem(DEVICE_LINK_KEY); setAuth(undefined); await api.logout(); setAuth(null); };
 
   // A reset link wins over a live session: the person following it is proving
   // control of the mailbox precisely because they cannot get in the normal way,

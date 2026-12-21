@@ -8,6 +8,11 @@ tag.
 
 ### Added
 
+- **Open a device from a console link.** `/?device=<device-id>` opens the
+  Devices detail panel after password, two-factor or single sign-on. Invalid
+  non-UUID values are ignored. Missing and out-of-scope devices show the same
+  generic load failure, and opening the panel does not start a remote session.
+
 - **The macOS agents are signed as `io.openrmm.agent`, so an MDM can grant them
   Full Disk Access.** Go's linker left the Intel agent unsigned and signed the
   Apple Silicon one ad hoc as `a.out`, an identifier every Go binary shares.
