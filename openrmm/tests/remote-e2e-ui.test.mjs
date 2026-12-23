@@ -110,7 +110,7 @@ function makeBaseSandbox({ subtleEnabled = true, locationHash = '', apiOverrides
     clearInterval: () => {},
     localStorage,
     sessionStorage,
-    location: { origin: 'https://rmm.example.test', pathname: '/join', search: '', hash: locationHash },
+    location: { origin: 'https://rmm.example.test', pathname: '/join', search: '', hash: locationHash, href: 'https://rmm.example.test/join' + locationHash },
     history: { replaceState: (...args) => historyCalls.push(args) },
     document: { documentElement: { classList: { toggle() {} } } },
     t: (key) => key,
@@ -296,6 +296,7 @@ test('GuestJoinScreen parses E2E and legacy fragments, generates guest keys, and
     render();
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(env.historyCalls.length, 1, 'hash must be stripped from URL');
+    assert.equal(env.historyCalls[0][2], 'https://rmm.example.test/join');
     let tree = render();
     const inputs = find((n) => n.type === 'Input', tree);
     assert.equal(inputs.length, 2, 'form must show name and code inputs');

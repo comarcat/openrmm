@@ -29,6 +29,7 @@ let deviceLinkBrowserScenario = false;
 let deviceLinkAuthMode = 'password';
 let deviceLinkTotpPrompted = false;
 let deviceLinkOIDCRedirect = '';
+let deviceLinkOIDCRefusals = 0;
 // A pre-existing direct check to edit and then share through a policy.
 const sharedPolicy = { id: 'pol-shared-e2e', name: 'Backup coverage', enabled: true, description: '' };
 const sharedCheck = { id: 'check-share-e2e', name: 'Existing memory check', type: 'memory', config: {}, enabled: true,
@@ -205,6 +206,12 @@ const server = createServer(async (req, res) => {
       if (deviceLinkBrowserScenario && pathname === '/api/auth/oidc/start') {
         deviceLinkOIDCRedirect = url.searchParams.get('redirect_to') || '';
         res.statusCode = 302;
+        // The server sends a refused sign-in back to the console's root, without the link.
+        if (deviceLinkOIDCRefusals > 0) {
+          deviceLinkOIDCRefusals--;
+          res.setHeader('Location', '/#sso_error=sso_denied');
+          return res.end();
+        }
         res.setHeader('Location', `${deviceLinkOIDCRedirect}#sso_code=smoke-code`);
         return res.end();
       }
@@ -601,17 +608,23 @@ async function runMobileChrome(chrome, url, { width = 375, flow, preload, retryF
     });
     if (flow) {
       const expression = `(${flow.toString()})()`;
+      // Leaving the page for the provider ends the evaluation with a protocol
+      // error: run the flow again on the page that comes back. An exception from
+      // the flow itself is a failure, so it is reported and never retried.
       let result;
-      for (let attempt = 0; attempt < (retryFlowOnNavigation ? 80 : 1); attempt++) {
+      for (let navigations = 0; !result; navigations++) {
         try {
           result = await command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-          if (!result.exceptionDetails) break;
         } catch (error) {
-          if (!retryFlowOnNavigation) throw error;
+          if (!retryFlowOnNavigation || navigations === 5) throw error;
+          for (let attempt = 0; attempt < 100; attempt++) {
+            const state = await command('Runtime.evaluate', { expression: 'document.readyState', returnByValue: true }).catch(() => null);
+            if (state?.result.value === 'complete') break;
+            await delay(50);
+          }
         }
-        await delay(100);
       }
-      assert.equal(result?.exceptionDetails, undefined, JSON.stringify(result?.exceptionDetails));
+      assert.equal(result.exceptionDetails, undefined, JSON.stringify(result.exceptionDetails));
       assert.equal(result.result.value, true, 'browser rule flow did not finish');
     }
     const evaluated = await command('Runtime.evaluate', { expression: 'document.documentElement.outerHTML', returnByValue: true });
@@ -699,8 +712,10 @@ async function listPagingSearchBrowserFlow() {
 }
 
 async function deviceLinkBrowserFlow() {
-  const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
-  const mode = sessionStorage.getItem('__deviceLinkAuthMode') || (hash.has('sso_code') ? 'oidc' : 'password');
+  const mode = sessionStorage.getItem('__deviceLinkAuthMode') || 'password';
+  // Set just before leaving for the provider. On the way back the console may
+  // already have opened the device and cleaned the address.
+  const returned = sessionStorage.getItem('__deviceLinkLeft') === 'yes';
   const wait = async (fn, label) => {
     for (let i = 0; i < 160; i++) {
       const value = fn();
@@ -718,10 +733,12 @@ async function deviceLinkBrowserFlow() {
   };
   const initial = new URL(location.href);
   const expectedId = 'abcdef01-2345-4678-9abc-def012345678';
-  if (initial.searchParams.get('device')?.toLowerCase() !== expectedId || initial.searchParams.get('keep') !== 'yes') throw new Error('login did not retain both query parameters');
-  if (!(mode === 'oidc' && (hash.has('sso_code') || sessionStorage.getItem('rmm-ai-auth')))) {
+  if (initial.searchParams.get('keep') !== 'yes') throw new Error('sign-in dropped the other query parameter');
+  if (!returned) {
+    if (initial.searchParams.get('device')?.toLowerCase() !== expectedId) throw new Error('the sign-in page did not retain the device link');
     await wait(() => document.body.textContent.includes('Sign in to your instance'), 'sign-in screen');
     input('[autocomplete="username"]', mode === 'oidc' ? 'device-link-sso' : 'device-link-operator');
+    if (mode === 'oidc') sessionStorage.setItem('__deviceLinkLeft', 'yes');
     button('Continue')?.click();
   }
   if (mode !== 'oidc') {
@@ -758,6 +775,32 @@ async function deviceLinkBrowserFlow() {
   return true;
 }
 
+// The provider refuses the first sign-in and the browser comes back without the
+// link in its address: the copy kept by the tab still opens the device.
+async function refusedDeviceLinkBrowserFlow() {
+  const wait = async (fn, label) => { for (let i = 0; i < 160; i++) { const value = fn(); if (value) return value; await new Promise((resolve) => setTimeout(resolve, 50)); } throw new Error('Refused device link E2E timed out: ' + label); };
+  const attempt = Number(sessionStorage.getItem('__deviceLinkAttempt') || 0);
+  if (attempt < 2) {
+    // The button shows that the page knows single sign-on is on; before that,
+    // Continue asks for a password instead of leaving for the provider.
+    await wait(() => document.querySelector('[autocomplete="username"]') && document.body.textContent.includes('Single sign-on'), 'sign-in screen');
+    if (attempt === 1) {
+      await wait(() => document.body.textContent.includes('Your identity provider declined the sign-in.'), 'refusal message');
+      if (new URL(location.href).searchParams.has('device')) throw new Error('the refused sign-in was meant to come back without the link');
+    }
+    const element = document.querySelector('[autocomplete="username"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, 'device-link-sso');
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    sessionStorage.setItem('__deviceLinkAttempt', String(attempt + 1));
+    [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Continue').click();
+    await wait(() => false, 'leaving for the provider');
+  }
+  await wait(() => [...document.querySelectorAll('.fixed.inset-0 h2')].some((el) => el.textContent === 'DEVICE-LINK-SMOKE'), 'device detail after the second sign-in');
+  if (sessionStorage.getItem('rmm-pending-device-link')) throw new Error('the pending device id outlived its use');
+  document.documentElement.dataset.deviceLinkE2e = 'passed';
+  return true;
+}
+
 async function missingDeviceLinkBrowserFlow() {
   const wait = async (fn, label) => {
     for (let i = 0; i < 160; i++) {
@@ -772,7 +815,7 @@ async function missingDeviceLinkBrowserFlow() {
   const close = [...panel.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Close');
   if (!failure || !close) throw new Error('device panel did not show the generic, closable failure');
   close.click();
-  await wait(() => !document.querySelector('.fixed.inset-0'), 'failure close');
+  await wait(() => !document.body.textContent.includes('Could not load'), 'failure close');
   document.documentElement.dataset.deviceLinkError = failure.textContent.trim();
   document.documentElement.dataset.deviceLinkMissingE2e = 'passed';
   return true;
@@ -796,6 +839,28 @@ async function stalePendingDeviceLinkBrowserFlow() {
   await wait(() => document.body.textContent.includes('Fleet health at a glance'), 'dashboard after invalid device link');
   if (document.querySelector('.fixed.inset-0 h2')) throw new Error('invalid link restored a stale device panel');
   if (sessionStorage.getItem('rmm-pending-device-link')) throw new Error('invalid link did not remove stale pending id');
+  document.documentElement.dataset.deviceLinkE2e = 'passed';
+  return true;
+}
+
+// Choosing another account drops the link: whoever signs in next starts at the dashboard.
+async function anotherAccountDeviceLinkBrowserFlow() {
+  const wait = async (fn, label) => { for (let i = 0; i < 160; i++) { const value = fn(); if (value) return value; await new Promise((resolve) => setTimeout(resolve, 50)); } throw new Error('Another account E2E timed out: ' + label); };
+  const button = (label) => [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === label);
+  const input = (selector, value) => { const element = document.querySelector(selector); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, value); element.dispatchEvent(new Event('input', { bubbles: true })); };
+  const identify = async (username) => {
+    await wait(() => document.querySelector('[autocomplete="username"]'), 'sign-in screen');
+    input('[autocomplete="username"]', username); button('Continue').click();
+    await wait(() => document.querySelector('[autocomplete="current-password"]'), 'password screen');
+  };
+  await identify('first-operator');
+  if (!sessionStorage.getItem('rmm-pending-device-link')) throw new Error('the link was not kept for the first account');
+  button('Use another account').click();
+  await identify('second-operator');
+  if (new URL(location.href).searchParams.has('device') || sessionStorage.getItem('rmm-pending-device-link')) throw new Error('the link outlived the change of account');
+  input('[autocomplete="current-password"]', 'fixture-password'); button('Sign in').click();
+  await wait(() => document.body.textContent.includes('Fleet health at a glance'), 'dashboard');
+  if (document.querySelector('.fixed.inset-0 h2')) throw new Error('the second account opened the first one\'s device');
   document.documentElement.dataset.deviceLinkE2e = 'passed';
   return true;
 }
@@ -1921,6 +1986,14 @@ async function runDeviceLinkBrowserChecks(chrome) {
     assert.equal(deviceLinkOIDCRedirect, `/?device=${deviceLinkId}&keep=yes`, 'OIDC start carried redirect_to with the device query');
     assert.ok(apiRequests.slice(oidcStart).some((request) => request.method === 'POST' && request.pathname === '/api/auth/oidc/exchange' && request.payload?.code === 'smoke-code'), 'the OIDC return exchanged the fragment handoff');
 
+    // Signed out, and with a session that expired before the link was opened.
+    for (const from of ['/', '/expired/']) {
+      deviceLinkOIDCRefusals = 1;
+      const refused = await runMobileChrome(chrome, `${baseURL}${from}?device=${deviceLinkId}`, { width: 1280, flow: refusedDeviceLinkBrowserFlow, retryFlowOnNavigation: true });
+      assertBrowser(refused, /data-device-link-e2e="passed"/);
+      assert.equal(deviceLinkOIDCRefusals, 0, 'the provider refused the first sign-in');
+    }
+
     const missingStart = apiRequests.length;
     const missing = await runMobileChrome(chrome, `${baseURL}/authenticated/?device=${deviceLinkMissingId}`, { width: 1280, flow: missingDeviceLinkBrowserFlow });
     assertBrowser(missing, /data-device-link-missing-e2e="passed"/);
@@ -1939,8 +2012,17 @@ async function runDeviceLinkBrowserChecks(chrome) {
       width: 1280, flow: stalePendingDeviceLinkBrowserFlow,
       preload: `sessionStorage.setItem('rmm-pending-device-link', '${deviceLinkId}');`,
     });
-    assertBrowser(stale, /Sign in to your instance/);
+    assertBrowser(stale, /Fleet health at a glance/);
     assert.match(stale.stdout, /data-device-link-e2e="passed"/);
+
+    const abandoned = await runMobileChrome(chrome, `${baseURL}/`, {
+      width: 1280, flow: stalePendingDeviceLinkBrowserFlow,
+      preload: `sessionStorage.setItem('rmm-pending-device-link', '${deviceLinkId}');`,
+    });
+    assertBrowser(abandoned, /Fleet health at a glance/);
+    assert.match(abandoned.stdout, /data-device-link-e2e="passed"/);
+    const another = await runMobileChrome(chrome, `${baseURL}/?device=${deviceLinkId}`, { width: 1280, flow: anotherAccountDeviceLinkBrowserFlow });
+    assertBrowser(another, /data-device-link-e2e="passed"/);
 
     const reset = await runMobileChrome(chrome, `${baseURL}/?reset=reset-token&device=${deviceLinkId}`, { width: 1280, flow: accountLinkPrecedenceBrowserFlow, preload: `sessionStorage.setItem('__accountLinkKind','reset');sessionStorage.setItem('rmm-pending-device-link','${deviceLinkId}');` });
     assertBrowser(reset, /data-smoke-width=/);
@@ -1958,6 +2040,7 @@ async function runDeviceLinkBrowserChecks(chrome) {
   } finally {
     deviceLinkBrowserScenario = false;
     deviceLinkAuthMode = 'password';
+    deviceLinkOIDCRefusals = 0;
   }
 }
 

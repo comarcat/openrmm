@@ -27,7 +27,8 @@ async function restore(hash, stored, exchange) {
   const source = app.slice(app.indexOf('async function restoreConsoleAuth('), app.indexOf('\nfunction App()'));
   const fn = vm.runInNewContext(source + '\nrestoreConsoleAuth', { URLSearchParams });
   const calls = [];
-  const browser = { location: { hash, pathname: '/', search: '' }, history: { replaceState() { calls.push('strip'); } },
+  const browser = { location: { hash, href: 'https://console.invalid//other.invalid/?keep=yes' + hash },
+    history: { replaceState(_state, _title, url) { assert.equal(url, 'https://console.invalid//other.invalid/?keep=yes'); calls.push('strip'); } },
     sessionStorage: { getItem() { return stored && JSON.stringify(stored); }, setItem(k,v) { stored = JSON.parse(v); } } };
   const api = { exchangeSSO: async code => { calls.push('exchange:' + code); return exchange(code); },
     loginWithToken: async token => { calls.push('restore:' + token); return { token }; } };

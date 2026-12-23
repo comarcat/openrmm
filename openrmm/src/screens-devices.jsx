@@ -1299,7 +1299,7 @@ function GuestJoinScreen() {
   const [ended, setEnded] = useState('');
   useEffect(() => {
     if (location.hash) {
-      history.replaceState(null, '', location.pathname + location.search);
+      history.replaceState(null, '', location.href.split('#')[0]);
       try {
         RemoteChat.forget(JSON.parse(sessionStorage.getItem(GUEST_STORE) || 'null')?.requestId);
         sessionStorage.removeItem(GUEST_STORE);

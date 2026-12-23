@@ -52,7 +52,7 @@ function LoginScreen({ onAuthed, onForgot }) {
     const hash = new URLSearchParams((location.hash || '').replace(/^#/, ''));
     const reason = hash.get('sso_error');
     if (!reason) return;
-    history.replaceState(null, '', location.pathname + location.search);
+    history.replaceState(null, '', location.href.split('#')[0]);
     setErr(t({
       sso_denied: 'auth.err.ssoDenied',
       sso_expired: 'auth.err.ssoExpired',
@@ -69,7 +69,7 @@ function LoginScreen({ onAuthed, onForgot }) {
       setStep('password');
     } finally { setBusy(false); }
   };
-  const anotherAccount = () => { sessionStorage.removeItem(DEVICE_LINK_KEY); setStep('who'); setPassword(''); setCode(''); setNeed2fa(false); setErr(null); };
+  const anotherAccount = () => { removeDeviceLink(window); sessionStorage.removeItem(DEVICE_LINK_KEY); setStep('who'); setPassword(''); setCode(''); setNeed2fa(false); setErr(null); };
 
   const doLogin = async () => {
     if (busy || !username.trim() || !password) return;
@@ -495,20 +495,31 @@ const DEVICE_LINK_KEY = 'rmm-pending-device-link';
 function savePendingDeviceLink(browser) {
   const params = new URLSearchParams(browser.location.search);
   const id = params.get('device');
-  if (params.has('reset') || params.has('verify-email') || (params.has('device') && !validDeviceLink(id))) browser.sessionStorage.removeItem(DEVICE_LINK_KEY);
-  else if (validDeviceLink(id)) browser.sessionStorage.setItem(DEVICE_LINK_KEY, id.toLowerCase());
+  const accountLink = params.has('reset') || params.has('verify-email');
+  if (!accountLink && validDeviceLink(id)) { browser.sessionStorage.setItem(DEVICE_LINK_KEY, id.toLowerCase()); return; }
+  // The provider's answer can come back without the link, after a refusal for
+  // one: keep the copy, so that signing in again still opens the device. Any
+  // other address starts over, so an abandoned link does not wait in the tab
+  // for whoever signs in next.
+  const hash = new URLSearchParams((browser.location.hash || '').replace(/^#/, ''));
+  if (!accountLink && !params.has('device') && (hash.has('sso_code') || hash.has('sso_error'))) return;
+  browser.sessionStorage.removeItem(DEVICE_LINK_KEY);
 }
 
 function deviceLinkRoute(search, sessionStorage) {
   const params = new URLSearchParams(search);
-  const id = params.get('device') || sessionStorage?.getItem(DEVICE_LINK_KEY);
+  // Account links win, even one whose token is missing.
+  const accountLink = params.has('reset') || params.has('verify-email');
+  const id = accountLink ? null : params.get('device') || sessionStorage?.getItem(DEVICE_LINK_KEY);
   return validDeviceLink(id) ? { name: 'devices', params: { deviceId: id.toLowerCase() } } : { name: 'dashboard', params: {} };
 }
 
 function removeDeviceLink(browser) {
   const url = new URL(browser.location.href);
   url.searchParams.delete('device');
-  browser.history.replaceState(null, '', url.pathname + url.search + url.hash);
+  // The whole address, not its path: a path that starts with "//" would be read
+  // as another host, which the browser refuses with an exception.
+  browser.history.replaceState(null, '', url.href);
 }
 
 function Shell() {
@@ -573,7 +584,7 @@ async function restoreConsoleAuth(transport, browser, authKey) {
   const hash = new URLSearchParams((location.hash || '').replace(/^#/, ''));
   const code = hash.get('sso_code');
   if (hash.has('sso_code') || hash.has('sso_token')) {
-    history.replaceState(null, '', location.pathname + location.search);
+    history.replaceState(null, '', location.href.split('#')[0]);
   }
   if (code) {
     try {
@@ -634,11 +645,14 @@ function App() {
     window.history.replaceState({}, '', url);
   }, []);
 
+  // Only while signed in: a stored session that turns out to be expired as the
+  // page opens leaves a device link in place for the sign-in that follows.
   uE(() => {
+    if (!auth) return;
     const expired = () => { window.sessionStorage.removeItem(DEVICE_LINK_KEY); setAuth(null); };
     window.addEventListener('rmm-auth-expired', expired);
     return () => window.removeEventListener('rmm-auth-expired', expired);
-  }, []);
+  }, [!!auth]);
 
   uE(() => {
     savePendingDeviceLink(window);

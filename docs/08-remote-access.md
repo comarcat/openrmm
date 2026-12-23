@@ -40,6 +40,9 @@ device's detail panel after password, two-factor or single sign-on. The id must
 be a UUID. Account links for password reset, email verification and guest join
 take precedence. The link opens only the panel; it does not start remote access
 or a job. Missing and inaccessible devices show the same generic load failure.
+The tab keeps the link while you sign in, also when single sign-on is refused and
+you try again. **Use another account** and opening the console without the link
+discard it.
 
 ## Providers
 
