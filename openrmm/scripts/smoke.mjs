@@ -1368,7 +1368,8 @@ async function patchScanFreshnessBrowserFlow() {
   if (!document.body.textContent.includes('Last verified catalog refresh')) throw new Error('Historical refresh date missing');
   // Navigate back to fleet and verify a zero-dispatch response is not success.
   (await wait(() => button('Patches'))).click();
-  (await wait(() => button('Scan all'))).click();
+  // The button waits for the list: a click before that does nothing.
+  (await wait(() => { const scanAll = button('Scan all'); return scanAll && !scanAll.disabled && scanAll; })).click();
   await wait(() => document.body.textContent.includes('Dispatched: 0. Busy: 1. Offline: 1. Failed: 0.'));
   if (document.body.textContent.includes('Scan requested for online devices')) throw new Error('Fleet announced unconditional success');
   document.documentElement.dataset.patchScanE2e = 'passed'; return true;
