@@ -550,9 +550,10 @@ async function runMobileChrome(chrome, url, { width = 375, flow, preload, retryF
   let socket;
   try {
     let ready = false;
-    for (let attempt = 0; attempt < 50; attempt++) {
+    // The first start on a cold machine can take several seconds.
+    for (let attempt = 0; attempt < 400; attempt++) {
       try { ready = (await fetch(`http://127.0.0.1:${port}/json/version`)).ok; } catch {}
-      if (ready) break;
+      if (ready || child.exitCode !== null) break;
       await delay(50);
     }
     assert.ok(ready, `Chrome DevTools did not start: ${chromeErrors}`);
