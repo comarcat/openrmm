@@ -116,7 +116,9 @@ The **Reports** tab (`openrmm/src/screens-reports.jsx`) has three sub-tabs
 filter, a row search, a **Columns** picker (show/hide columns, persisted per tab
 in `localStorage`), and a **Download CSV** button (shared `toCSV` /
 `downloadText` helpers in `ui.jsx`). The CSV export and search honor the
-currently visible columns.
+currently visible columns. Hiding every column disables both and offers a
+**Show all columns** button. The export waits for the selected report to load, so
+a file never mixes one report's headers with another's rows.
 
 ## CSV text and spreadsheet imports
 

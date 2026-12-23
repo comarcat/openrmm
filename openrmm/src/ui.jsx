@@ -43,7 +43,9 @@ function scheduleZone(tz) { return tz || 'UTC'; }
 
 /* --------------------------- query / mutation ----------------------------- */
 function useQuery(deps, fn, opts = {}) {
-  const [state, setState] = useState({ data: opts.initial, loading: true, error: null });
+  const pending = { data: opts.initial, loading: true, error: null };
+  const [state, setState] = useState(pending);
+  const activeDeps = useRef(deps);
   const fnRef = useRef(fn); fnRef.current = fn;
   const mounted = useRef(true);
   const seqRef = useRef(0);
@@ -52,12 +54,14 @@ function useQuery(deps, fn, opts = {}) {
     if (skipIfBusy && inFlightRef.current) return;
     const seq = ++seqRef.current;
     inFlightRef.current = true;
-    if (!silent) setState((s) => ({ ...s, loading: s.data === undefined }));
+    if (opts.clearOnLoad) setState(pending);
+    else if (!silent) setState((s) => ({ ...s, loading: s.data === undefined }));
     try { const d = await fnRef.current(); if (mounted.current && seq === seqRef.current) setState({ data: d, loading: false, error: null }); }
     catch (e) { if (mounted.current && seq === seqRef.current) setState((s) => ({ ...s, loading: false, error: e })); }
     finally { if (seq === seqRef.current) inFlightRef.current = false; }
   }, []);
   useEffect(() => {
+    activeDeps.current = deps;
     mounted.current = true; load();
     const invalidate = opts.invalidateOn;
     const off = window.dataBus.sub((k) => { if (k === '*' || !invalidate || invalidate.includes(k)) load(true); });
@@ -65,7 +69,10 @@ function useQuery(deps, fn, opts = {}) {
     return () => { mounted.current = false; off(); if (timer) clearInterval(timer); };
     // eslint-disable-next-line
   }, deps);
-  return { ...state, refetch: () => load(true) };
+  // The new report's headers render before the effect starts its request.
+  // Hide the old rows on that render too, even if the old request succeeded.
+  const changed = opts.clearOnLoad && deps.some((d, i) => !Object.is(d, activeDeps.current[i]));
+  return { ...(changed ? pending : state), refetch: () => load(true) };
 }
 
 function useMutation(fn) {

@@ -156,6 +156,13 @@ tag.
   separately so a failure leaves earlier results intact. Updates that need
   a shutdown appear as **Failed** with instructions to finish them manually
   ([#401](https://github.com/openrmm-project/openrmm/issues/401)).
+- **Inventory reports only export rows from the selected report and filters.**
+  Switching tabs or changing the client, site or department could put the
+  previous rows under new CSV headers, even after a request failed. The
+  download now waits for a successful response. Hiding every column disables
+  search and CSV export and shows a button to restore all columns for that
+  report. The selection is remembered across reloads
+  ([#414](https://github.com/openrmm-project/openrmm/pull/414)).
 
 ## [0.14.2] - 2026-12-16
 
