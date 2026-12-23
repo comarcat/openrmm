@@ -112,12 +112,22 @@ function renderRich(text) {
   });
 }
 
+// Mirrors normalizeChatTitle in internal/api/api.go, which trims the title and
+// counts code points. An input's maxLength counts UTF-16 units instead, two for
+// most emoji, and would stop such a title at half the length the server accepts.
+const CHAT_TITLE_MAX = 120;
+function chatTitleLength(title) { return [...(title || '').trim()].length; }
+
 function ChatScreen({ navigate }) {
   const sessionsQ = useQuery(['chat-sessions'], () => api.listSessions(), { invalidateOn: ['chat'] });
   const [active, setActive] = useState(null);
   const sessions = sessionsQ.data?.sessions || [];
   const toast = useToast();
   const [confirmDel, setConfirmDel] = useState(null);
+  const [renaming, setRenaming] = useState(null); // { id, title, current }
+  const [renameBusy, setRenameBusy] = useState(false);
+  const renameLength = chatTitleLength(renaming?.title);
+  const renameTooLong = renameLength > CHAT_TITLE_MAX;
   const [sessionsOpen, setSessionsOpen] = useState(false);
 
   // initialize selection + handle dashboard "ask the AI" handoff
@@ -137,6 +147,29 @@ function ChatScreen({ navigate }) {
     try { await api.deleteSession(sess.id); if (active === sess.id) setActive(null); toast.info(t('chat.deleted')); }
     catch (e) { toast.error(t('common.failed'), e.message); }
   };
+  const togglePin = async (sess) => {
+    try {
+      await api.updateSession(sess.id, { pinned: !sess.pinned_at });
+      toast.success(sess.pinned_at ? t('chat.unpinned') : t('chat.pinned'));
+    } catch (e) { toast.error(t('common.failed'), e.message); }
+  };
+  const openRename = (sess) => {
+    const current = sess.title || '';
+    setRenaming({ id: sess.id, title: current, current });
+  };
+  const saveRename = async () => {
+    if (!renaming || renameBusy) return;
+    const title = renaming.title.trim();
+    if (!title || renameTooLong) return;
+    if (title === renaming.current) { setRenaming(null); return; }
+    setRenameBusy(true);
+    try {
+      await api.updateSession(renaming.id, { title });
+      setRenaming(null);
+      toast.success(t('chat.renamed'));
+    } catch (e) { toast.error(t('common.failed'), e.message); }
+    finally { setRenameBusy(false); }
+  };
 
   return (
     <div className="h-full flex relative overflow-hidden">
@@ -151,12 +184,22 @@ function ChatScreen({ navigate }) {
             <div key={s.id} className={cx('group w-full rounded-lg px-2.5 py-2 mb-0.5 transition flex items-center gap-1', active === s.id ? 'bg-elevated' : 'hover:bg-elevated/50')}>
               <button onClick={() => { setActive(s.id); setSessionsOpen(false); }} className="flex-1 min-w-0 text-left">
                 <div className="flex items-center gap-2">
-                  <Icon name="chat" size={13} className={active === s.id ? 'text-brandhi' : 'text-faint'} />
+                  <Icon name="chat" size={13} className={cx('shrink-0', active === s.id ? 'text-brandhi' : 'text-faint')} />
                   <span className={cx('text-[12.5px] truncate flex-1', active === s.id ? 'text-ink font-medium' : 'text-muted')}>{s.title || t('chat.new')}</span>
+                  {s.pinned_at && <span title={t('chat.pinned')} aria-label={t('chat.pinned')} className="text-brandhi shrink-0"><Icon name="thumbtack" size={11} /></span>}
                 </div>
                 <div className="text-[10.5px] text-faint mt-0.5 pl-5">{timeAgo(s.created_at)}</div>
               </button>
-              <button onClick={() => setConfirmDel(s)} title={t('chat.delete')} className="opacity-0 group-hover:opacity-100 text-faint hover:text-bad p-1 transition shrink-0"><Icon name="trash" size={13} /></button>
+              <Dropdown align="right" width="w-44" trigger={
+                <button type="button" title={t('chat.actions')} aria-label={t('chat.actions')}
+                  className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 text-faint hover:text-ink p-1 rounded-md hover:bg-elevated transition shrink-0">
+                  <Icon name="dots" size={14} fill />
+                </button>}>
+                <MenuItem icon="thumbtack" onClick={() => togglePin(s)}>{s.pinned_at ? t('chat.unpin') : t('chat.pin')}</MenuItem>
+                <MenuItem icon="edit" onClick={() => openRename(s)}>{t('chat.rename')}</MenuItem>
+                <div className="my-1 border-t border-line" />
+                <MenuItem icon="trash" danger onClick={() => setConfirmDel(s)}>{t('action.delete')}</MenuItem>
+              </Dropdown>
             </div>
           ))}
         </div>
@@ -168,6 +211,23 @@ function ChatScreen({ navigate }) {
           <div className="flex-1 flex flex-col"><div className="sm:hidden p-2 border-b border-line"><Button variant="ghost" icon="menu" onClick={() => setSessionsOpen(true)}>{t('chat.conversations')}</Button></div><div className="flex-1 flex items-center justify-center"><EmptyState icon="sparkle" title={t('chat.start')} msg={t('chat.startMsg')} action={<Button variant="primary" icon="plus" onClick={newChat}>{t('chat.new')}</Button>} /></div></div>
         )}
       </div>
+      <Modal open={!!renaming} onClose={() => { if (!renameBusy) setRenaming(null); }} width="max-w-sm">
+        <div className="p-5">
+          <div className="text-[15px] font-semibold text-ink mb-4">{t('chat.renameTitle')}</div>
+          <Field label={t('chat.titleLabel')}>
+            <Input value={renaming?.title || ''} autoFocus
+              aria-invalid={renameTooLong} aria-describedby={renameTooLong ? 'chat-rename-length' : undefined}
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => setRenaming((prev) => (prev ? { ...prev, title: e.target.value } : prev))}
+              onKeyDown={(e) => { if (e.key === 'Enter') saveRename(); }} />
+            {renameTooLong && <div id="chat-rename-length" role="alert" className="mt-1 text-right text-[11.5px] tabular text-bad">{renameLength}/{CHAT_TITLE_MAX}</div>}
+          </Field>
+          <div className="flex justify-end gap-2 mt-5">
+            <Button variant="ghost" onClick={() => setRenaming(null)} disabled={renameBusy}>{t('action.cancel')}</Button>
+            <Button variant="primary" loading={renameBusy} onClick={saveRename} disabled={!renameLength || renameTooLong || renameBusy}>{t('action.save')}</Button>
+          </div>
+        </div>
+      </Modal>
       <ConfirmDialog open={!!confirmDel} onClose={() => setConfirmDel(null)} onConfirm={delSession} danger title={t('chat.deleteTitle')} body={t('chat.deleteBody', { title: confirmDel?.title || t('chat.thisConversation') })} confirmLabel={t('chat.delete')} />
     </div>
   );
@@ -220,9 +280,9 @@ function ChatThread({ sessionId, navigate, onOpenSessions }) {
         </div>
       </div>
 
-      <div className="border-t border-line bg-panel/70 backdrop-blur-sm px-2 sm:px-5 py-2.5 sm:py-3.5">
+      <div className="border-t border-line bg-panel px-2 sm:px-5 py-2.5 sm:py-3.5">
         <div className="max-w-[760px] mx-auto">
-          <div className="flex items-end gap-2 rounded-2xl border border-line2 bg-app px-3 py-2 focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/25 transition">
+          <div className="flex items-end gap-2 rounded-2xl border border-line2 bg-app px-3 py-2 focus-within:border-transparent focus-within:ring-2 focus-within:ring-run/70 transition">
             <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} rows={1} placeholder={t('chat.placeholder')} className="flex-1 bg-transparent resize-none outline-hidden text-[13.5px] text-ink placeholder:text-faint py-1.5 max-h-32 chat-input" />
             <Button variant="primary" size="icon" onClick={() => send()} disabled={!input.trim() || working}><Icon name="send" size={16} /></Button>
           </div>
@@ -300,7 +360,7 @@ function ExportDownload({ path }) {
   return (
     <div className="mt-2">
       <button onClick={save} disabled={busy}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated/60 transition px-2.5 py-1.5 text-[12px] text-muted hover:text-ink disabled:opacity-50">
+        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated [.light_&]:hover:bg-elevated/60 transition px-2.5 py-1.5 text-[12px] text-muted hover:text-ink disabled:opacity-50">
         <Icon name="download" size={13} className="text-brandhi" />
         {busy ? t('chat.downloading') : t('chat.downloadCsv')}
       </button>
@@ -315,7 +375,7 @@ function ToolStep({ m }) {
     <div className="flex items-start gap-3 animate-fade-in">
       <div className="h-7 w-7 rounded-lg bg-raised border border-line flex items-center justify-center text-faint shrink-0 mt-0.5"><Icon name="wrench" size={13} /></div>
       <div className="min-w-0 flex-1">
-        <button onClick={() => setOpen((o) => !o)} className="inline-flex items-center gap-2 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated/50 transition px-2.5 py-1.5 text-[12px] text-muted">
+        <button onClick={() => setOpen((o) => !o)} className="inline-flex items-center gap-2 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated [.light_&]:hover:bg-elevated/50 transition px-2.5 py-1.5 text-[12px] text-muted">
           <span className="text-faint mono text-[11px]">{m.name || 'tool'}</span>
           <span className="text-ink">{m.name && tEnum('chat.tool', m.name) !== m.name ? tEnum('chat.tool', m.name) : t('chat.toolStep')}</span>
           <Icon name={open ? 'chevdown' : 'chevright'} size={13} className="text-faint" />

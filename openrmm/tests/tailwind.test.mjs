@@ -43,7 +43,7 @@ test('the runtime status colours are generated', () => {
 // stay off so the upgrade changes nothing visible. Border colours are the
 // exception, covered by the next test.
 test('the palette opacity classes Tailwind 3 never rendered stay off', () => {
-  for (const name of ['bg-elevated/40', 'hover:bg-elevated/40', 'bg-panel/70', 'focus:ring-brand/25', 'bg-warn/[0.04]', 'text-faint/70']) {
+  for (const name of ['bg-elevated/40', 'bg-warn/[0.04]', 'text-faint/70']) {
     assert.ok(classTokens.has(name), `${name} is no longer used; drop it from the dormant list`);
     assert.ok(!generated(name), `${name} is generated, which changes how the console looks`);
   }
@@ -153,6 +153,110 @@ test('floating surfaces use the raised colour, not the elevated fill', () => {
     'expected the menu, the select list and the tooltip to use bg-raised');
 });
 
+// Toast notifications float over arbitrary page content: bg-elevated/95 stayed
+// dormant, leaving them transparent with blurred text behind them.
+test('toast notifications paint a solid raised surface without blur', async () => {
+  const ui = await readFile(path.join(root, 'src/ui.jsx'), 'utf8');
+  const start = ui.indexOf('function ToastProvider(');
+  const body = ui.slice(start, ui.indexOf('\n}\n', start));
+  assert.doesNotMatch(body, /bg-elevated\/95|backdrop-blur/);
+  assert.match(body, /animate-slide-in[^"]*bg-raised/);
+  assert.ok(!classTokens.has('bg-elevated/95'), 'bg-elevated/95 should no longer be used');
+});
+
+// Danger buttons keep their existing transparent rest look (bg-bad/15 stays
+// dormant) and draw a solid red border on hover across both themes.
+test('danger buttons draw a red border on hover', async () => {
+  const ui = await readFile(path.join(root, 'src/ui.jsx'), 'utf8');
+  assert.match(ui, /danger: 'bg-bad\/15 text-bad border border-bad\/30 hover:border-bad hover:bg-bad\/25'/);
+  assert.ok(generated('hover:border-bad'), 'hover:border-bad is not generated');
+});
+
+test('elevated opacity hover utilities are generated for rows and navigation', () => {
+  for (const name of ['hover:bg-elevated/30', 'hover:bg-elevated/40', 'hover:bg-elevated/50', 'hover:bg-elevated/60']) {
+    assert.ok(classTokens.has(name), `${name} is no longer used`);
+    assert.ok(generated(name), `${name} is not generated`);
+  }
+});
+
+// A translucent hover replaces the fill it lands on, so on an element with a
+// card fill of its own it shows the darker page through and dims the card on
+// the dark theme. There those take the solid fill; the light theme keeps the
+// translucent one, which reads well on white.
+test('an element that rests on the card colour lights up on the dark theme', () => {
+  const cards = [...sources, html].flatMap((source) => [...source.matchAll(/["'`]([^"'`\n]*)["'`]/g)].map((m) => m[1].split(/\s+/)))
+    .filter((tokens) => tokens.includes('bg-card') && tokens.some((token) => token.startsWith('hover:bg-')));
+  assert.ok(cards.length >= 5, 'expected the script, policy and suggestion cards, got ' + cards.length);
+  assert.deepEqual(cards.filter((tokens) => tokens.some((token) => /^hover:bg-[a-z]+\//.test(token))).map((tokens) => tokens.join(' ')), [],
+    'a card dims on hover on the dark theme');
+  for (const opacity of [40, 50, 60]) {
+    const name = `[.light_&]:hover:bg-elevated/${opacity}`;
+    assert.ok(classTokens.has(name), `${name} is no longer used`);
+    assert.ok(css.includes('.' + name.replace(/[^\w-]/g, '\\$&')), `${name} is not generated`);
+  }
+});
+
+// The fleet tree's group rows (company, site, department) rest on the solid
+// elevated fill. A device row that took the same one on hover would look like
+// another group, so both tables that draw the tree use the lighter step.
+test('a device under the pointer does not look like its site row', async () => {
+  const read = (name) => readFile(path.join(root, 'src', name), 'utf8');
+  assert.match(await read('fleet-tree.jsx'), /<tr data-fleet-group=\{node\.key\} className="bg-elevated /);
+  for (const name of ['screens-devices.jsx', 'screens-patches.jsx']) {
+    const row = /<tr key=\{entry\.key\} data-agent-id=[^\n]*?className="([^"]*)"/.exec(await read(name));
+    assert.ok(row, `could not locate the device row of ${name}`);
+    assert.deepEqual(row[1].split(/\s+/).filter((token) => /hover:bg-/.test(token)), ['hover:bg-elevated/50'], name);
+  }
+});
+
+// Focus states draw a single flush 2 px blue ring from the palette's --run
+// token, hiding the 1 px border so it does not render as two stacked bands.
+test('focus and highlight rings use a single flush 70% blue line', async () => {
+  for (const name of ['ring-brand/40', 'focus:ring-brand/25', 'focus-within:ring-brand/25', 'focus-visible:ring-brand/60']) {
+    assert.ok(!classTokens.has(name), `${name} should no longer be used`);
+  }
+  for (const name of ['ring-run/70', 'focus:border-transparent', 'focus:ring-run/70', 'focus:ring-bad/70', 'focus-within:border-transparent', 'focus-within:ring-run/70', 'focus-visible:border-transparent', 'focus-visible:ring-run/70']) {
+    assert.ok(generated(name), `${name} is not generated`);
+  }
+  // In Tailwind 4 .border-bad and .focus:ring-bad/70 sort before .border-line2
+  // and .focus:ring-run/70, so Input must swap them out when aria-invalid is true.
+  const ui = await readFile(path.join(root, 'src/ui.jsx'), 'utf8');
+  assert.match(ui, /invalid \? 'border-bad focus:ring-bad\/70' : 'border-line2 focus:ring-run\/70'/);
+  // Dark-theme :where(html:not(.light)) .border-warn/30 is emitted after
+  // .border-transparent at the same specificity, so drop it while focused.
+  const jobs = await readFile(path.join(root, 'src/screens-jobs.jsx'), 'utf8');
+  assert.match(jobs, /isAwaiting && !focused && 'border-warn\/30'/);
+});
+
+test('header and chat composer use solid bg-panel and theme toggle has an aria-label', async () => {
+  assert.ok(!classTokens.has('bg-panel/70'), 'bg-panel/70 should no longer be used');
+  const app = await readFile(path.join(root, 'src/app.jsx'), 'utf8');
+  assert.match(app, /onClick=\{onToggleTheme\} aria-label=/);
+});
+
+test('select filter grids in deploy and check modals have room for their labels', async () => {
+  const devices = await readFile(path.join(root, 'src/screens-devices.jsx'), 'utf8');
+  const deploy = devices.slice(devices.indexOf('function BulkDeployModal('), devices.indexOf('function DeviceRole('));
+  assert.match(deploy, /width="max-w-5xl"/);
+  assert.doesNotMatch(deploy, /\bgrid-cols-3\b/);
+  assert.match(deploy, /<div className="flex flex-wrap sm:flex-nowrap gap-1\.5">\s*<div className="min-w-0 max-w-full"><Select compact value=\{companyF\}/);
+
+  const ui = await readFile(path.join(root, 'src/ui.jsx'), 'utf8');
+  assert.match(ui, /compact \? 'h-8 pl-2\.5 pr-7 text-\[12px\]' : 'h-9 px-3 pr-8 text-\[13px\]'/);
+
+  const rmm = await readFile(path.join(root, 'src/screens-rmm.jsx'), 'utf8');
+  const checkStart = rmm.indexOf('function CheckEditor(');
+  assert.ok(checkStart > 0);
+  const checkModal = rmm.slice(checkStart, rmm.indexOf("t('checks.deletePrompt')", checkStart));
+  assert.match(checkModal, /width="max-w-2xl"/);
+  assert.match(checkModal, /grid-cols-2 sm:grid-cols-3 items-end gap-3/);
+
+  for (const name of ['max-w-5xl', 'max-w-2xl', 'items-end', 'flex-wrap', 'sm:flex-nowrap', 'min-w-0', 'max-w-full', 'h-8', 'pl-2.5', 'pr-7', 'right-2', 'text-[12px]', 'left-0', 'right-0']) {
+    assert.ok(generated(name), `${name} is not generated`);
+  }
+  assert.match(css, /\.max-w-\\\[calc\\\(100vw-2rem\\\)\\\]\s*\{/, 'max-w-[calc(100vw-2rem)] is not generated');
+});
+
 // A button rests on the raised colour, white on the light theme as it always
 // was there; only an active or hovered one may take the grey elevated fill.
 test('buttons rest on the raised colour, not the elevated fill', async () => {
@@ -244,10 +348,10 @@ test('hovers the light theme would hide also hover there', async () => {
   const hidden = (tokens) => tokens.some((t) => /^hover:bg-white\//.test(t))
     || (tokens.some((t) => /^hover:bg-(?:card|app)$/.test(t)) && !tokens.includes('border'));
   const hovers = units.filter(({ tokens }) => hidden(tokens));
-  assert.ok(hovers.length >= 7, 'expected the table rows, the menu items and the select options');
+  assert.ok(hovers.length >= 6, 'expected the table rows, the menu items and the select options');
   assert.deepEqual(hovers.filter(({ scope }) => !scope.split(/[\s'"`]+/).includes(lightHover)).map(({ tokens }) => tokens.join(' ')), [],
     `a hover the light theme hides lacks ${lightHover}`);
-  assert.match(css, /\.light \.\\\[\\\.light_\\&\\\]\\:hover\\:bg-elevated:hover \{\s*background-color: var\(--color-elevated\);/,
+  assert.match(css, /\.light \.\\\[\\\.light_\\&\\\]\\:hover\\:bg-elevated:hover(?:, [^{]*)? \{\s*background-color: var\(--color-elevated\);/,
     'the light-theme hover must be scoped to .light');
 });
 

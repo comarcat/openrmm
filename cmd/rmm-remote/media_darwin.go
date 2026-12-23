@@ -456,14 +456,23 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		case <-done:
 		}
 	}
+	if opts.requireApproval {
+		go watchApprover(conn, approverScreen, screenUser, approverCheckInterval, errc, done)
+	}
+	if opts.banner {
+		openMacBanner(sessionBannerText, endSessionFunc(conn, errc))
+		defer closeMacBanner()
+	}
 	if opts.chat {
-		openMacChat(func(text string) { sendJSON(map[string]any{"t": "chat", "from": "user", "text": text}) }, sessionAccount())
+		title := chatWindowTitle(opts.chatTechName, opts.chatCompanyName, opts.chatLogoImg != nil)
+		openMacChat(func(text string) { sendJSON(map[string]any{"t": "chat", "from": "user", "text": text}) }, sessionAccount(), opts.chatTechName, title, opts.chatCompanyName, opts.chatLogoPNG)
 		defer closeMacChat()
 	}
 	// Asked before the first frame is captured: a grant given now applies to the
 	// next session, since macOS does not hand capture rights to a process that
 	// has already been refused them.
 	clipMirror := &clipboardMirror{}
+	approvalGuard := newApprovalLockGuard(opts.approvalLockDir)
 	// Mirror the endpoint's clipboard to the technician for as long as the
 	// session lasts, so a copy on the remote screen can be pasted at home.
 	if opts.clipboard {
@@ -508,6 +517,11 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 				errc <- err
 				return
 			}
+			select {
+			case <-done:
+				return
+			default:
+			}
 			if mt == websocket.BinaryMessage {
 				if allowFiles && len(data) >= 2 && data[0] == chFile {
 					xfer.onChunk(data[1], data[2:])
@@ -530,12 +544,19 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 					Name string `json:"name"`
 					Text string `json:"text"`
 				}
-				if opts.chat && json.Unmarshal(data, &message) == nil && message.Text != "" {
+				if opts.chat && json.Unmarshal(data, &message) == nil && (message.From == "tech" || message.From == "guest") && message.Text != "" {
 					if message.From == "guest" {
 						appendMacChat(guestChatText(message.Name, message.Text), chatRoleGuest)
 					} else {
-						appendMacChat(message.Text, chatRoleTech)
+						appendMacChat(boundChatText(message.Text), chatRoleTech)
 					}
+				}
+			case "guest_joined":
+				var gj struct {
+					Name string `json:"name"`
+				}
+				if opts.chat && json.Unmarshal(data, &gj) == nil {
+					appendMacChat(guestJoinedNotice(gj.Name), chatRoleNotice)
 				}
 			case "mon":
 				var mm struct {
@@ -559,7 +580,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 						sendJSON(map[string]any{"t": "paste", "ok": false, "err": "Could not write the macOS clipboard."})
 						continue
 					}
-					if cm.Paste {
+					if cm.Paste && !approvalGuard.pending() {
 						// Clipboard write is synchronous; serialize Command-V with
 						// every other input event instead of racing a fixed delay.
 						select {
@@ -570,12 +591,18 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 					}
 				}
 			case "cad":
+				if approvalGuard.pending() {
+					continue
+				}
 				select {
 				case inputCh <- data:
 				case <-done:
 					return
 				}
 			case "m", "b", "w", "k":
+				if approvalGuard.pending() {
+					continue
+				}
 				select {
 				case inputCh <- data:
 				default:
@@ -596,91 +623,101 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		return err
 	}
 
-	// Input runs on the same goroutine as capture for simplicity; CGEvent is
-	// thread-safe but keeping it serialized avoids surprising interleavings.
-	enc := newVideoEncoder(jpegQuality())
-	// A missing Screen Recording grant fails every frame; summarised, it no
-	// longer grows the log by megabytes while the session waits for it.
-	captureLog := newRepeatLog(time.Minute, log.Printf)
-	ticker := time.NewTicker(pace.active)
-	defer ticker.Stop()
-	curInterval := pace.active
-	var buttons int
-	for {
-		select {
-		case err := <-errc:
-			return err
-		case data := <-inputCh:
-			pace.markActivity()
-			var command macInput
-			if json.Unmarshal(data, &command) == nil && command.T == "paste" {
-				ok := C.rmmPasteShortcut() != 0
-				response := map[string]any{"t": "paste", "ok": ok}
-				if !ok {
-					response["err"] = "The Mac did not accept the Command-V events."
+	// Run capture + input on a child goroutine while runMedia waits directly on
+	// <-errc (matching Windows and Linux). This guarantees End session and
+	// watchApprover always close done immediately even if the outbound channel
+	// out is full because of a stalled WebSocket write.
+	go func() {
+		enc := newVideoEncoder(jpegQuality())
+		// A missing Screen Recording grant fails every frame; summarised, it no
+		// longer grows the log by megabytes while the session waits for it.
+		captureLog := newRepeatLog(time.Minute, log.Printf)
+		ticker := time.NewTicker(pace.active)
+		defer ticker.Stop()
+		curInterval := pace.active
+		var buttons int
+		for {
+			select {
+			case <-done:
+				return
+			case data := <-inputCh:
+				pace.markActivity()
+				var command macInput
+				if json.Unmarshal(data, &command) == nil && command.T == "paste" {
+					ok := C.rmmPasteShortcut() != 0
+					response := map[string]any{"t": "paste", "ok": ok}
+					if !ok {
+						response["err"] = "The Mac did not accept the Command-V events."
+					}
+					if C.rmmInputPreflight() == 0 {
+						log.Printf("rmm-remote: Command-V posted=%t while macOS reports Accessibility as missing (stale in the process that asked for it)", ok)
+					}
+					sendJSON(response)
+					continue
 				}
-				if C.rmmInputPreflight() == 0 {
-					log.Printf("rmm-remote: Command-V posted=%t while macOS reports Accessibility as missing (stale in the process that asked for it)", ok)
+				if command.T == "cad" {
+					ok := C.rmmForceQuit() != 0
+					// Logged on both outcomes: the chord can post cleanly and still
+					// not open Force Quit, and from the viewer that is
+					// indistinguishable from success. Step 5 means every event was
+					// accepted, so anything wrong after it is the WindowServer's
+					// handling of the shortcut, not ours.
+					log.Printf("rmm-remote: force quit chord posted=%t (step %d, Accessibility reported %t)", ok, int(C.rmmForceQuitProgress()), C.rmmForceQuitPreflightResult() != 0)
+					response := map[string]any{"t": "cad", "ok": ok}
+					if !ok {
+						response["err"] = "The Mac did not accept the ⌘⌥Esc events."
+					}
+					sendJSON(response)
+					continue
 				}
-				sendJSON(response)
-				continue
-			}
-			if command.T == "cad" {
-				ok := C.rmmForceQuit() != 0
-				// Logged on both outcomes: the chord can post cleanly and still
-				// not open Force Quit, and from the viewer that is
-				// indistinguishable from success. Step 5 means every event was
-				// accepted, so anything wrong after it is the WindowServer's
-				// handling of the shortcut, not ours.
-				log.Printf("rmm-remote: force quit chord posted=%t (step %d, Accessibility reported %t)", ok, int(C.rmmForceQuitProgress()), C.rmmForceQuitPreflightResult() != 0)
-				response := map[string]any{"t": "cad", "ok": ok}
-				if !ok {
-					response["err"] = "The Mac did not accept the ⌘⌥Esc events."
+				injectMacInput(data, cap, &buttons)
+			case <-ticker.C:
+				if len(out) >= videoBacklog {
+					continue
 				}
-				sendJSON(response)
-				continue
-			}
-			injectMacInput(data, cap, &buttons)
-		case <-ticker.C:
-			if len(out) >= videoBacklog {
-				continue
-			}
-			// Applied here, on the goroutine that owns the capturer.
-			if monReq.Swap(false) {
-				if nc, nerr := newCGCapturer(monSel.Load()); nerr == nil {
-					cap = nc
-					enc.reset() // different display, different frame size
-					sendJSON(describeMacDisplays(monSel.Load()))
-				} else {
-					log.Printf("rmm-remote: display %d unavailable: %v", monSel.Load(), nerr)
+				// Applied here, on the goroutine that owns the capturer.
+				if monReq.Swap(false) {
+					if nc, nerr := newCGCapturer(monSel.Load()); nerr == nil {
+						cap = nc
+						enc.reset() // different display, different frame size
+						sendJSON(describeMacDisplays(monSel.Load()))
+					} else {
+						log.Printf("rmm-remote: display %d unavailable: %v", monSel.Load(), nerr)
+					}
 				}
-			}
-			if kfReq.Swap(false) {
-				enc.forceKeyframe()
-			}
-			img, err := cap.frame()
-			if err != nil {
-				captureLog.fail("rmm-remote: capture: " + err.Error())
-				time.Sleep(500 * time.Millisecond)
-				continue
-			}
-			captureLog.ok()
-			payload, eerr := enc.encode(img)
-			sent := false
-			if eerr == nil && payload != nil {
-				select {
-				case out <- omsg{websocket.BinaryMessage, append([]byte{chVideo}, payload...)}:
-					sent = true
-				case <-done:
-					return <-errc
+				if kfReq.Swap(false) {
+					enc.forceKeyframe()
 				}
-			}
-			if iv := pace.interval(sent); iv != curInterval {
-				curInterval = iv
-				ticker.Reset(iv)
+				img, err := cap.frame()
+				if err != nil {
+					captureLog.fail("rmm-remote: capture: " + err.Error())
+					select {
+					case <-done:
+						return
+					case <-time.After(500 * time.Millisecond):
+					}
+					continue
+				}
+				captureLog.ok()
+				payload, eerr := enc.encode(img)
+				sent := false
+				if eerr == nil && payload != nil {
+					select {
+					case out <- omsg{websocket.BinaryMessage, append([]byte{chVideo}, payload...)}:
+						sent = true
+					case <-done:
+						return
+					}
+				}
+				if iv := pace.interval(sent); iv != curInterval {
+					curInterval = iv
+					ticker.Reset(iv)
+				}
 			}
 		}
-	}
+	}()
+
+	return <-errc
 }
 
 type macInput struct {

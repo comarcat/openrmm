@@ -43,7 +43,9 @@ function scheduleZone(tz) { return tz || 'UTC'; }
 
 /* --------------------------- query / mutation ----------------------------- */
 function useQuery(deps, fn, opts = {}) {
-  const [state, setState] = useState({ data: opts.initial, loading: true, error: null });
+  const pending = { data: opts.initial, loading: true, error: null };
+  const [state, setState] = useState(pending);
+  const activeDeps = useRef(deps);
   const fnRef = useRef(fn); fnRef.current = fn;
   const mounted = useRef(true);
   const seqRef = useRef(0);
@@ -52,12 +54,14 @@ function useQuery(deps, fn, opts = {}) {
     if (skipIfBusy && inFlightRef.current) return;
     const seq = ++seqRef.current;
     inFlightRef.current = true;
-    if (!silent) setState((s) => ({ ...s, loading: s.data === undefined }));
+    if (opts.clearOnLoad) setState(pending);
+    else if (!silent) setState((s) => ({ ...s, loading: s.data === undefined }));
     try { const d = await fnRef.current(); if (mounted.current && seq === seqRef.current) setState({ data: d, loading: false, error: null }); }
     catch (e) { if (mounted.current && seq === seqRef.current) setState((s) => ({ ...s, loading: false, error: e })); }
     finally { if (seq === seqRef.current) inFlightRef.current = false; }
   }, []);
   useEffect(() => {
+    activeDeps.current = deps;
     mounted.current = true; load();
     const invalidate = opts.invalidateOn;
     const off = window.dataBus.sub((k) => { if (k === '*' || !invalidate || invalidate.includes(k)) load(true); });
@@ -65,7 +69,10 @@ function useQuery(deps, fn, opts = {}) {
     return () => { mounted.current = false; off(); if (timer) clearInterval(timer); };
     // eslint-disable-next-line
   }, deps);
-  return { ...state, refetch: () => load(true) };
+  // The new report's headers render before the effect starts its request.
+  // Hide the old rows on that render too, even if the old request succeeded.
+  const changed = opts.clearOnLoad && deps.some((d, i) => !Object.is(d, activeDeps.current[i]));
+  return { ...(changed ? pending : state), refetch: () => load(true) };
 }
 
 function useMutation(fn) {
@@ -97,7 +104,7 @@ function ToastProvider({ children }) {
           const c = note.kind === 'success' ? 'ok' : note.kind === 'error' ? 'bad' : 'run';
           const icon = note.kind === 'success' ? 'approve' : note.kind === 'error' ? 'alert' : 'info';
           return (
-            <div key={note.id} className="animate-slide-in flex gap-3 items-start rounded-xl border border-line bg-elevated/95 backdrop-blur-sm px-3.5 py-3 shadow-2xl shadow-black/40">
+            <div key={note.id} className="animate-slide-in flex gap-3 items-start rounded-xl border border-line bg-raised px-3.5 py-3 shadow-2xl shadow-black/40">
               <span className={`mt-0.5 text-${c}`}><Icon name={icon} size={17} /></span>
               <div className="min-w-0 flex-1">
                 <div className="text-[13px] font-semibold text-ink">{note.title}</div>
@@ -113,14 +120,14 @@ function ToastProvider({ children }) {
 
 /* -------------------------------- buttons --------------------------------- */
 function Button({ variant = 'secondary', size = 'md', icon, iconRight, children, className = '', loading, ...rest }) {
-  const base = 'inline-flex items-center justify-center gap-2 font-medium rounded-lg transition-all duration-150 select-none disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap focus:outline-hidden focus-visible:ring-2 focus-visible:ring-brand/60';
+  const base = 'inline-flex items-center justify-center gap-2 font-medium rounded-lg transition-all duration-150 select-none disabled:opacity-45 disabled:pointer-events-none whitespace-nowrap focus:outline-hidden focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-run/70';
   const sizes = { sm: 'h-7 px-2.5 text-[12.5px]', md: 'h-9 px-3.5 text-[13px]', lg: 'h-11 px-5 text-[14px]', icon: 'h-9 w-9' };
   const variants = {
     primary: 'bg-brand text-white hover:bg-brandhi shadow-xs shadow-brand/30',
     secondary: 'bg-raised text-ink border border-line2 hover:border-faint hover:bg-card',
     ghost: 'text-muted hover:text-ink hover:bg-elevated',
     subtle: 'bg-elevated/60 text-muted hover:text-ink hover:bg-elevated border border-line',
-    danger: 'bg-bad/15 text-bad border border-bad/30 hover:bg-bad/25',
+    danger: 'bg-bad/15 text-bad border border-bad/30 hover:border-bad hover:bg-bad/25',
     success: 'bg-ok text-onok hover:brightness-110 shadow-xs shadow-ok/30 font-semibold',
   };
   return (
@@ -228,8 +235,16 @@ function Field({ label, hint, children, className = '' }) {
     </label>
   );
 }
-const inputCls = 'w-full h-9 rounded-lg bg-app border border-line2 px-3 text-[13px] text-ink placeholder:text-faint focus:outline-hidden focus:border-brand focus:ring-2 focus:ring-brand/25 transition';
-function Input(props) { return <input {...props} className={cx(inputCls, props.className)} />; }
+const inputCoreCls = 'w-full rounded-lg bg-app border text-ink placeholder:text-faint focus:outline-hidden focus:border-transparent focus:ring-2 transition';
+const inputBaseCls = `${inputCoreCls} h-9 px-3 text-[13px]`;
+const inputCls = `${inputBaseCls} border-line2 focus:ring-run/70`;
+// Swap out border-line2 and focus:ring-run/70 when aria-invalid is true: in
+// Tailwind 4 .border-bad and .focus\:ring-bad\/70 emit before them and lose the
+// cascade when both classes sit on the same input.
+function Input(props) {
+  const invalid = props['aria-invalid'] === true || props['aria-invalid'] === 'true';
+  return <input {...props} className={cx(inputBaseCls, invalid ? 'border-bad focus:ring-bad/70' : 'border-line2 focus:ring-run/70', props.className)} />;
+}
 // JobTimeoutField is the time limit a job or task gets on the device, in
 // seconds, with the limit spelled out beside it. An invalid value is marked and
 // its form keeps the submit button off (jobTimeoutValid) instead of sending it.
@@ -244,12 +259,20 @@ function JobTimeoutField({ value, onChange, className }) {
     </Field>
   );
 }
-function Textarea(props) { return <textarea {...props} className={cx('w-full rounded-lg bg-app border border-line2 px-3 py-2 text-[13px] text-ink placeholder:text-faint focus:outline-hidden focus:border-brand focus:ring-2 focus:ring-brand/25 transition resize-none', props.className)} />; }
-function Select({ children, ...props }) {
+function Textarea(props) { return <textarea {...props} className={cx('w-full rounded-lg bg-app border border-line2 px-3 py-2 text-[13px] text-ink placeholder:text-faint focus:outline-hidden focus:border-transparent focus:ring-2 focus:ring-run/70 transition resize-none', props.className)} />; }
+// Swap out the default size/padding/font utilities when compact is set: in
+// Tailwind 4 .h-9 and .text-[13px] emit after .h-8 and .text-[12px] and would
+// otherwise win the cascade.
+function Select({ children, compact, className, ...props }) {
   return (
     <div className="relative">
-      <select {...props} className={cx(inputCls, 'appearance-none pr-8 cursor-pointer', props.className)}>{children}</select>
-      <Icon name="chevdown" size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
+      <select {...props} className={cx(
+        inputCoreCls,
+        compact ? 'h-8 pl-2.5 pr-7 text-[12px]' : 'h-9 px-3 pr-8 text-[13px]',
+        'border-line2 focus:ring-run/70 appearance-none cursor-pointer',
+        className,
+      )}>{children}</select>
+      <Icon name="chevdown" size={14} className={cx('absolute top-1/2 -translate-y-1/2 text-faint pointer-events-none', compact ? 'right-2' : 'right-2.5')} />
     </div>
   );
 }
@@ -560,7 +583,7 @@ function CodeEditor({ value, onChange, shell = 'bash', minHeight = 200, placehol
   const preRef = useRef(null);
   const sync = (e) => { if (preRef.current) { preRef.current.scrollTop = e.target.scrollTop; preRef.current.scrollLeft = e.target.scrollLeft; } };
   return (
-    <div className="rounded-xl border border-line2 bg-[#0a0b0e] overflow-hidden focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/25 transition">
+    <div className="rounded-xl border border-line2 bg-[#0a0b0e] overflow-hidden focus-within:border-transparent focus-within:ring-2 focus-within:ring-run/70 transition">
       <div className={cx('flex items-center gap-2 px-3 h-8 border-b bg-elevated/40', CODE_SURFACE_LINE)}>
         <Icon name="terminal" size={12} className="text-faint" />
         <span className="text-[11px] text-muted font-medium">{shell}</span>

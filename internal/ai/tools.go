@@ -329,7 +329,7 @@ func Tools() []Tool {
 			},"additionalProperties":false}`),
 		}},
 	}
-	return append(append(append(append(base, highLevelTools()...), deviceToolDefs...), autonomyToolDefs...), editToolDefs...)
+	return append(append(append(append(append(base, highLevelTools()...), deviceToolDefs...), remoteApprovalToolDefs...), autonomyToolDefs...), editToolDefs...)
 }
 
 func ToolsForPermissions(perms map[string]bool) []Tool {
@@ -352,6 +352,9 @@ func toolPermission(name string) string {
 		return models.PermJobsCreate
 	}
 	if permission, ok := deviceToolPermission(name); ok {
+		return permission
+	}
+	if permission, ok := remoteApprovalToolPermission(name); ok {
 		return permission
 	}
 	if permission, ok := autonomyToolPermission(name); ok {
@@ -428,6 +431,9 @@ func Execute(ctx context.Context, tc ToolContext, name string, args json.RawMess
 		return res
 	}
 	if res, ok := executeDeviceTool(ctx, tc, name, args); ok {
+		return res
+	}
+	if res, ok := executeRemoteApprovalTool(ctx, tc, name, args); ok {
 		return res
 	}
 	if res, ok := executeEditTool(ctx, tc, name, args); ok {
@@ -524,13 +530,16 @@ func listDevices(ctx context.Context, tc ToolContext) (any, error) {
 		Role string `json:"role"`
 		// LoggedInUser is who is logged in interactively ("" when no one),
 		// so "which machine is Maria on?" has an answer. Device data.
-		LoggedInUser string `json:"logged_in_user"`
+		LoggedInUser            string `json:"logged_in_user"`
+		RemoteApprovalRequired  *bool  `json:"remote_approval_required,omitempty"`
+		EffectiveRemoteApproval bool   `json:"effective_remote_approval"`
+		RemoteApprovalSource    string `json:"remote_approval_source,omitempty"`
 	}
 	out := make([]dev, 0, len(agents))
 	for _, a := range agents {
-		out = append(out, dev{a.ID, a.Hostname, a.OS, a.Arch, a.Status, a.SiteID, a.GroupID, a.Role, a.LoggedInUser})
+		out = append(out, dev{a.ID, a.Hostname, a.OS, a.Arch, a.Status, a.SiteID, a.GroupID, a.Role, a.LoggedInUser, a.RemoteApprovalRequired, a.EffectiveRemoteApproval, a.RemoteApprovalSource})
 	}
-	return map[string]any{"devices": out}, nil
+	return map[string]any{"devices": out, "note": untrustedNote}, nil
 }
 
 func getInventory(ctx context.Context, tc ToolContext, args json.RawMessage) (any, error) {

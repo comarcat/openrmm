@@ -373,6 +373,13 @@ func assertCurrentMigrationState(t *testing.T, st *Store) {
 	if triggers == nil || runs == nil {
 		t.Fatal("the check-failure task tables were not created")
 	}
+	// Hierarchical remote access approval policy & consent tracking (#370).
+	assertColumnExists(t, st, "clients", "remote_approval_required")
+	assertColumnExists(t, st, "sites", "remote_approval_required")
+	assertColumnExists(t, st, "device_groups", "remote_approval_required")
+	assertColumnExists(t, st, "agents", "remote_approval_required")
+	assertColumnExists(t, st, "remote_sessions", "require_approval")
+	assertColumnExists(t, st, "remote_sessions", "consent_decision")
 }
 
 func assertColumnExists(t *testing.T, st *Store, table, column string) {

@@ -166,6 +166,7 @@ known egress IPs; leave it empty for cloud connectors with dynamic egress.
 | Enable a task, check or policy it proposed | ❌ the database refuses an unreviewed proposal |
 | Execute a script directly | ❌ |
 | Move or delete devices | ⚠️ propose only, with `clients.manage` / `devices.delete`; a person approves it, and a deletion needs the device count typed |
+| Change who must approve remote desktop sessions | ⚠️ propose only, with `devices.remote.approval`; a signed-in person approves it in the console |
 | Delete a group, site or company | ❌ |
 
 ### Proposing script variables and library scripts
@@ -175,6 +176,16 @@ over MCP as in the chat: proposals wait for an unrestricted operator to approve
 them in Scripts, a proposed variable never takes a value from the model, and a
 proposed library script cannot run, be scheduled or be released for AI autonomy
 before approval. See [25-script-variables](25-script-variables.md#ai-chat-and-mcp).
+
+### Proposing remote access approval
+
+`propose_remote_approval` works over MCP as in the chat
+([06-ai-chat](06-ai-chat.md#changing-remote-access-approval)). The connector's
+token cannot approve its own proposal, over MCP or REST. The same token could
+still change the setting directly through REST
+(`PUT /api/devices/{id}/remote-approval` and its siblings), as with every
+permission a role carries, so give a connector `devices.remote.approval` only if
+you want proposals from it.
 
 ### Proposing policies and patch policies
 

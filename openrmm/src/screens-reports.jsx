@@ -71,28 +71,54 @@ const colLabel = (c) => t('rep.col.' + c.key);
 // ColumnPicker is a dropdown of checkboxes to show/hide table columns.
 // labelOf names a column; the reports use their own labels, the Devices grid
 // passes its own.
-function ColumnPicker({ columns, hidden, onToggle, labelOf = colLabel }) {
+function ColumnPicker({ columns, hidden, onToggle, labelOf = colLabel, closeWhenEmpty = false }) {
   const [open, setOpen] = useState(false);
+  const [menuAlign, setMenuAlign] = useState('right');
   const ref = useRef(null);
+  // When the filter bar wraps and pushes this button to the left edge of
+  // <main>, a fixed right-0 menu extends left into <main>'s overflow-y-auto
+  // clip (appearing cut off behind the sidebar). Flip to left-0 when there is
+  // not enough room on the left for the w-60 (240 px) panel.
+  const locate = () => {
+    const r = ref.current?.getBoundingClientRect();
+    if (!r) return;
+    const inOverlay = !!ref.current.closest?.('.fixed');
+    const bounds = !inOverlay ? ref.current.closest?.('main')?.getBoundingClientRect() : null;
+    const minLeft = bounds ? Math.max(8, bounds.left + 8) : 8;
+    const maxRight = bounds ? Math.min(window.innerWidth - 8, bounds.right - 8) : window.innerWidth - 8;
+    const leftSpace = r.right - minLeft;
+    const rightSpace = maxRight - r.left;
+    setMenuAlign(leftSpace < 240 && rightSpace > leftSpace ? 'left' : 'right');
+  };
   useEffect(() => {
     if (!open) return;
     const h = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
     window.addEventListener('mousedown', h);
-    return () => window.removeEventListener('mousedown', h);
+    window.addEventListener('resize', locate);
+    return () => {
+      window.removeEventListener('mousedown', h);
+      window.removeEventListener('resize', locate);
+    };
   }, [open]);
   const shown = columns.length - hidden.length;
   return (
     <div className="relative" ref={ref}>
-      <Button variant="secondary" icon="list" iconRight="chevdown" onClick={() => setOpen((o) => !o)}>
+      <Button variant="secondary" icon="list" iconRight="chevdown" onClick={() => { if (!open) locate(); setOpen((o) => !o); }}>
         {t('rep.columns')} <span className="text-faint tabular ml-0.5">{shown}/{columns.length}</span>
       </Button>
       {open && (
-        <div className="absolute right-0 mt-1.5 z-30 w-60 rounded-xl border border-line bg-panel shadow-2xl p-1.5 max-h-[60vh] overflow-auto scroll-area">
+        <div className={cx('absolute mt-1.5 z-30 w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel shadow-2xl p-1.5 max-h-[60vh] overflow-auto scroll-area', menuAlign === 'left' ? 'left-0' : 'right-0')}>
           <div className="px-2 py-1.5 text-[10.5px] uppercase tracking-wide text-faint">{t('rep.showColumns')}</div>
           {columns.map((c) => {
             const vis = !hidden.includes(c.key);
             return (
-              <button key={c.key} onClick={() => onToggle(c.key)}
+              <button key={c.key} aria-pressed={vis} onClick={() => {
+                onToggle(c.key);
+                if (closeWhenEmpty && vis && shown === 1) {
+                  setOpen(false);
+                  ref.current?.querySelector('button')?.focus();
+                }
+              }}
                 className="flex w-full items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-elevated text-[13px] text-ink transition-colors">
                 <span className={cx('h-4 w-4 rounded-sm border flex items-center justify-center shrink-0', vis ? 'bg-brand border-brand text-white' : 'border-line2')}>
                   {vis && <Icon name="approve" size={12} />}
@@ -105,6 +131,19 @@ function ColumnPicker({ columns, hidden, onToggle, labelOf = colLabel }) {
       )}
     </div>
   );
+}
+
+function loadHiddenColumns() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('rmm-report-hidden'));
+    const hidden = {};
+    for (const [tab, cols] of Object.entries(REPORT_COLUMNS)) {
+      if (!Array.isArray(saved?.[tab])) continue;
+      // Count each current column once, even with old or duplicate saved keys.
+      hidden[tab] = cols.map((c) => c.key).filter((key) => saved[tab].includes(key));
+    }
+    return hidden;
+  } catch { return {}; }
 }
 
 function ReportsScreen() {
@@ -121,7 +160,7 @@ function ReportsScreen() {
   const [page, setPage] = useState(0);
   useEffect(() => { try { localStorage.setItem('rmm-report-page-size', String(pageSize)); } catch (e) {} }, [pageSize]);
   // Hidden columns, persisted per report tab across sessions.
-  const [hiddenCols, setHiddenCols] = useState(() => { try { return JSON.parse(localStorage.getItem('rmm-report-hidden') || '{}'); } catch (e) { return {}; } });
+  const [hiddenCols, setHiddenCols] = useState(loadHiddenColumns);
   useEffect(() => { try { localStorage.setItem('rmm-report-hidden', JSON.stringify(hiddenCols)); } catch (e) {} }, [hiddenCols]);
 
   const clientsQ = useQuery(['rep-clients'], () => can('clients.view') ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
@@ -147,16 +186,18 @@ function ReportsScreen() {
     if (tab === 'machines') return api.reportMachines(p);
     return api.reportSoftware(p);
   };
-  const dataQ = useQuery([tab, filter.scope || '', filter.id || ''], fetchReport);
+  const dataQ = useQuery([tab, filter.scope || '', filter.id || ''], fetchReport, { clearOnLoad: true });
 
   const cols = REPORT_COLUMNS[tab];
   const hidden = hiddenCols[tab] || [];
   const visibleCols = cols.filter((c) => !hidden.includes(c.key));
+  const noColumns = visibleCols.length === 0;
+  const showAllColumns = () => setHiddenCols((h) => ({ ...h, [tab]: [] }));
   const toggleCol = (key) => setHiddenCols((h) => {
     const cur = h[tab] || [];
     return { ...h, [tab]: cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key] };
   });
-  const rows = dataQ.data?.rows || [];
+  const rows = noColumns || dataQ.loading || dataQ.error ? [] : dataQ.data?.rows || [];
   const ql = q.trim().toLowerCase();
   const filtered = !ql ? rows : rows.filter((r) => visibleCols.some((c) => String(c.text(r) || '').toLowerCase().includes(ql)));
   // Page bounds follow the filtered set: searching while on page 12 of an
@@ -171,8 +212,12 @@ function ReportsScreen() {
   const onClient = (v) => { setClientId(v); setSiteId(''); setDeptId(''); };
   const onSite = (v) => { setSiteId(v); setDeptId(''); };
 
+  const canExport = !noColumns && filtered.length > 0;
   const exportCSV = () => {
-    if (!filtered.length) { toast?.info?.(t('rep.nothingToExport'), t('rep.noRows')); return; }
+    if (!canExport) {
+      if (!noColumns) toast?.info?.(t('rep.nothingToExport'), t('rep.noRows'));
+      return;
+    }
     const csv = toCSV(visibleCols.map(colLabel), filtered.map((r) => visibleCols.map((c) => c.text(r))));
     const date = new Date().toISOString().slice(0, 10);
     downloadText('report-' + tab + '-' + date + '.csv', csv, 'text/csv');
@@ -214,10 +259,10 @@ function ReportsScreen() {
             </Select>
           </Field>
           <Field label={t('rep.search')} className="min-w-[180px] flex-1">
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('rep.filterRows')} />
+            <Input disabled={noColumns} value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('rep.filterRows')} />
           </Field>
-          <ColumnPicker columns={cols} hidden={hidden} onToggle={toggleCol} />
-          <Button variant="secondary" icon="download" onClick={exportCSV} disabled={dataQ.loading || !filtered.length}>
+          <ColumnPicker columns={cols} hidden={hidden} onToggle={toggleCol} closeWhenEmpty />
+          <Button variant="secondary" icon="download" onClick={exportCSV} disabled={!canExport}>
             {t('chat.downloadCsv')}
           </Button>
         </div>
@@ -225,17 +270,23 @@ function ReportsScreen() {
 
       {/* results */}
       <Card className="overflow-hidden">
-        <div className="flex items-center justify-between px-4 h-11 border-b border-line">
-          <div className="text-[12.5px] text-muted">
-            {dataQ.loading ? t('common.loading') : <>{t('rep.showing', { range: `${firstShown}–${lastShown}`, total: filtered.length })}{ql && rows.length !== filtered.length ? ' ' + t('rep.filteredFrom', { n: rows.length }) : ''}</>}
+        {(!noColumns || dataQ.error) && (
+          <div className="flex items-center justify-between px-4 h-11 border-b border-line">
+            <div className="text-[12.5px] text-muted">
+              {dataQ.loading ? t('common.loading') : <>{t('rep.showing', { range: `${firstShown}–${lastShown}`, total: filtered.length })}{ql && rows.length !== filtered.length ? ' ' + t('rep.filteredFrom', { n: rows.length }) : ''}</>}
+            </div>
+            <Tip label={t('action.refresh')}><Button size="icon" variant="ghost" icon="refresh" onClick={() => dataQ.refetch()} /></Tip>
           </div>
-          <Tip label={t('action.refresh')}><Button size="icon" variant="ghost" icon="refresh" onClick={() => dataQ.refetch()} /></Tip>
-        </div>
+        )}
 
         {dataQ.error ? (
           <EmptyState icon="alert" title={t('rep.loadFailed')} msg={dataQ.error.message} />
         ) : dataQ.loading ? (
           <div className="p-4 space-y-2">{Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-7 w-full" />)}</div>
+        ) : noColumns ? (
+          <EmptyState icon="list" title={<span role="status">{t('rep.noColumns')}</span>}
+            msg={t('rep.chooseColumns')}
+            action={<Button variant="primary" onClick={showAllColumns}>{t('rep.showAllColumns')}</Button>} />
         ) : !filtered.length ? (
           <EmptyState icon="report" title={t('rep.noData')} msg={rows.length ? t('rep.noMatch') : t('rep.noInventory')} />
         ) : (

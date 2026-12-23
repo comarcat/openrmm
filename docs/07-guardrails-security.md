@@ -51,6 +51,10 @@ These controls are built in.
   person approves the proposal with their own permissions and scope, and a
   deletion needs the device count typed. It has no tool for groups, sites or
   companies. See [06-ai-chat](06-ai-chat.md#moving-and-deleting-devices).
+- **Who must approve a remote desktop session** can only be proposed by the
+  AI/MCP surface (`propose_remote_approval`); a signed-in person holding
+  `devices.remote.approval` approves it, never an API token. See
+  [06-ai-chat](06-ai-chat.md#changing-remote-access-approval).
 - **Scheduled tasks** are the one pre-approved path: the scheduler dispatches a
   due task through `jobs.RunAutomated`, which creates the job already approved.
   They require `tasks.manage`, are authorized at creation and fully audited;
@@ -121,8 +125,10 @@ principal's permissions (`devices.view`, `reports.view`, `patches.view`,
 ## Audit trail
 
 Every sensitive transition writes an immutable `audit_log` row:
-`job.propose`, `job.approve`, `job.reject`, `job.result`, `remote.start` — with
-actor, target, and detail. Surface this in the UI and ship it off-box for
+`job.propose`, `job.approve`, `job.reject`, `job.result`, `remote.start`,
+`remote.consent` (the user's answer to an approval request) and
+`remote.approval.update` (a change to who must be asked) — with actor, target,
+and detail. Surface this in the UI and ship it off-box for
 tamper-evidence in production.
 
 Account changes are recorded the same way: `user.create`, `user.role.update`,
@@ -290,6 +296,10 @@ cannot record its own absence.
   The **elevated remote Terminal** (`provider:"terminal"`) opens a root/SYSTEM
   shell — equivalent to running arbitrary scripts — so it is separate from remote
   desktop observation.
+- `devices.remote.approval` decides who must ask the person at the device before a
+  remote desktop session starts. Only `admin` has it by default, and it is separate
+  from `devices.remote`, so a technician cannot turn the approval off and then
+  connect ([08-remote-access](08-remote-access.md#hierarchical-remote-access-approval)).
 - **Per-user access scope** (`user_scopes` table): a user is either *unrestricted*
   (sees the whole fleet) or *restricted* to one or more assignments at
   Company / Site / Department / specific-device granularity. Scope is enforced

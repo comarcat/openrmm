@@ -70,7 +70,7 @@ func (s *Server) queueChat(agentID, sessionID, role, text string) {
 // carryChat delivers one line to the sessions that share its conversation.
 func (s *Server) carryChat(line chatLine) {
 	viewer, ok := s.presence.Session(line.agentID, line.sessionID)
-	if !ok || viewer.Kind != "native" || viewer.E2E {
+	if !ok || viewer.Kind != "native" || viewer.E2E || viewer.PendingApproval {
 		return
 	}
 	if shareID, isGuest := models.GuestShareID(viewer.User); isGuest {
@@ -112,7 +112,7 @@ func (s *Server) carryGuestChat(line chatLine, shareID string) {
 		// a colour of its own. An older one shows every line from the console
 		// side as the technician's, so for it the name goes in the line itself.
 		legacy := chatFrame("tech", "", gs.name+" (guest): "+text)
-		for _, tech := range s.presence.ForUser(gs.agentID, gs.sponsor, "native") {
+		for _, tech := range s.presence.ForUserApproved(gs.agentID, gs.sponsor, "native") {
 			if tech.E2E {
 				continue
 			}
@@ -125,7 +125,7 @@ func (s *Server) carryGuestChat(line chatLine, shareID string) {
 	} else {
 		toViewers = chatFrame("user", "", text)
 	}
-	for _, tech := range s.presence.ForUser(gs.agentID, gs.sponsor, "native") {
+	for _, tech := range s.presence.ForUserApproved(gs.agentID, gs.sponsor, "native") {
 		if !tech.E2E {
 			_ = s.relay.Send(tech.SessionID, "viewer", toViewers)
 		}

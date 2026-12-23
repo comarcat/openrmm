@@ -72,23 +72,15 @@ func (s *Service) DispatchInstall(ctx context.Context, agentID string, identifie
 	if err != nil {
 		return err
 	}
-	if len(claimed) == 0 {
+	if len(claimed.Identifiers) == 0 {
 		return ErrNoApproved
 	}
-	requestID := uuid.NewString()
-	if err := s.store.RecordPatchInstallRequest(ctx, agentID, requestID); err != nil {
+	if err := s.send(agentID, protocol.MsgPatchInstall, claimed); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = s.store.RequeueClaimedPatches(cleanupCtx, agentID, claimed)
-		return err
-	}
-	if err := s.send(agentID, protocol.MsgPatchInstall, protocol.PatchInstallMsg{
-		RequestID: requestID, Identifiers: claimed,
-	}); err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_ = s.store.RequeueClaimedPatches(cleanupCtx, agentID, claimed)
-		_ = s.store.DeletePatchInstallRequest(cleanupCtx, agentID, requestID)
+		if cleanupErr := s.store.RequeueClaimedPatches(cleanupCtx, agentID, claimed.RequestID); cleanupErr != nil {
+			return errors.Join(ErrOffline, cleanupErr)
+		}
 		return ErrOffline
 	}
 	return nil

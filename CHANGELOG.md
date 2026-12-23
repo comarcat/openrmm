@@ -8,11 +8,32 @@ tag.
 
 ### Added
 
-- **Open a device from a console link.** `/?device=<device-id>` opens the
-  Devices detail panel after password, two-factor or single sign-on. Invalid
-  non-UUID values are ignored. Missing and out-of-scope devices show the same
-  generic load failure, and opening the panel does not start a remote session.
-
+- **End-user remote access approval, active session indicator, and chat branding.**
+  - Added a dedicated `devices.remote.approval` permission (granted only to the built-in `admin` role by default) and hierarchical tri-state remote desktop approval (`agent → department → site → client → false`, off by default), configurable from Clients & Sites (Client, Site, and Department 3-dots menus, plus bulk checkbox selection via `POST /api/devices/bulk/remote-approval`) and Device Detail (`PUT /api/{clients|sites|groups|devices}/{id}/remote-approval`). Setting a lower level (`site`, `department`, or `device`) to **Not required** explicitly disables approval for it even when a parent requires it. A restricted user cannot lift a requirement set above their scope, directly or by moving devices, and the console says how many devices stay exempt when a higher level is set to **Required**.
+  - Added human-reviewed AI/MCP proposals (`propose_remote_approval`, migration `053_remote_approval_proposals.sql`) that store pending changes (`GET/POST /api/remote-approval-proposals/{id}/{approve|reject}`) reviewed in **Clients & Sites** and **Devices** — never auto-approved and never covered by AI/MCP autonomy.
+  - Approval-gated native desktop sessions fail closed when no interactive user is signed in (`no_user`) or when the endpoint runs an agent `< 0.15.0` or sidecar `< 0.20.0`, block all capture/clipboard/file/input traffic until the local user clicks **Allow** (10-minute countdown with automatic denial and English timeout message when unanswered), prevent guests from joining while approval is pending, and record tamper-proof `remote.consent` entries from `/ws/agent` (migration `052_remote_approval_and_branding.sql`).
+  - Added a subtle, click-through top-center dark pill (`Remote session active`) on Windows, macOS, and Linux during active native technician desktop sessions, visible both locally and in the technician's stream.
+  - An approval lasts while the person who gave it has the screen. On Windows, macOS, and Linux, the session ends when they sign out, lock the screen, or another user takes it, and the next person is asked for their own approval.
+  - In sessions that required approval, the pill has an **End session** button. It ends the technician's session and those of the guests they let in, the console says the user ended it and does not reconnect by itself, and the audit log records `remote.ended_by_user`. **Lock input** is not available in these sessions, so the technician cannot keep the person from pressing it. **Ctrl+Alt+Delete** is not available in them on Windows.
+  - Added global Admin settings under **Configuration → Remote access → Native** to display the technician's account username in the remote session chat (`remote.show_technician_name`) and upload a custom company PNG/JPEG logo (`PUT/GET/DELETE /api/config/remote-logo`, normalized to a PNG up to 400×96, twice the 200×48 it is shown at, so it stays sharp on high-DPI screens, and cached by SHA-256 outside the macOS `.app` bundle, falling back to OpenRMM default). An optional company name (`remote.company_name`) appears next to the logo.
+  - The chat and approval windows on Windows, macOS, and Linux show the company logo, and the company name when set, on a light background. When neither is configured, both show the OpenRMM mark and name. The approval window shows the request, a countdown, and **Allow** and **Deny** buttons. Escape denies the request. Enter never approves it.
+  - Chat opens at the bottom right without taking focus. Messages show the sender and time, and session notices appear separately. The chat says when a guest joins the session, once the server reports the guest connected. Windows follows display scaling. Linux uses anti-aliased text on TrueColor displays and wraps messages to fit the window.
+- **Each device has a History tab: what it has done, newest first.** OS
+  patch installs and failures (with the error the agent reported), failed
+  patch scans, scripts and scheduled task runs, alerts raised and resolved,
+  restarts, agent updates, remote sessions and the changes people made to the
+  device, with online/offline on request. Restarts inferred from uptime on
+  devices without a boot ID are marked as estimates. Category buttons and "Problems only"
+  filter it, and failed entries expand to the error or the end of the job
+  output. Before, a failed OS update appeared nowhere: patch installs are not
+  jobs, and each result overwrote the last. Migration 055 adds
+  `device_events` for what is otherwise overwritten; the rest is read from
+  jobs, alert events and the audit log. `GET /api/devices/{id}/history`
+  serves it, each entry behind the permission that guards its source: those
+  from the audit log, remote sessions included, need `audit.view`. What
+  `device_events` holds is kept for `RMM_DEVICE_HISTORY_RETENTION_DAYS` (365).
+  See [docs/29-device-history.md](docs/29-device-history.md)
+  ([#381](https://github.com/openrmm-project/openrmm/pull/381)).
 - **The macOS agents are signed as `io.openrmm.agent`, so an MDM can grant them
   Full Disk Access.** Go's linker left the Intel agent unsigned and signed the
   Apple Silicon one ad hoc as `a.out`, an identifier every Go binary shares.
@@ -38,6 +59,18 @@ tag.
   has no `codesign`, publishes the `.adhoc` name as a copy, so a build without a
   Mac still serves every Mac its update
   ([#402](https://github.com/openrmm-project/openrmm/pull/402)).
+- **Pin, rename or delete assistant conversations from the ⋮ menu.**
+  Chat opens the most recently pinned conversation, or the newest one if
+  none are pinned. A renamed conversation keeps its title. Creating and
+  renaming both accept titles of up to 120 characters. Owners can also
+  rename and pin conversations with `PATCH /api/chat/sessions/{id}`.
+  Migration 054 adds `chat_sessions.pinned_at` and `chat_sessions.title_custom`
+  ([#408](https://github.com/openrmm-project/openrmm/pull/408)).
+- **Open a device from a console link.** `/?device=<device-id>` opens the
+  Devices detail panel after password, two-factor or single sign-on. Invalid
+  non-UUID values are ignored. Missing and out-of-scope devices show the same
+  generic load failure, and opening the panel does not start a remote session
+  ([#415](https://github.com/openrmm-project/openrmm/pull/415)).
 
 ### Changed
 
@@ -58,6 +91,83 @@ tag.
   check requires both of any cached image build
   ([#404](https://github.com/openrmm-project/openrmm/pull/404),
   [#405](https://github.com/openrmm-project/openrmm/pull/405)).
+
+### Fixed
+
+- **The Windows remote chat opens after the user approves the session.** On some
+  sessions Windows refused to register its window, because it reused a brush
+  that Windows had deleted along with the approval window. The chat also opens
+  again when its window is lost, and a new message brings it over other
+  always-on-top windows, without taking the keyboard focus. The remote session
+  log says why when it cannot open.
+- **The Windows remote chat shows every message exactly as it was typed.** A
+  message or a guest name written as RTF could show as formatted text.
+- **Notifications have a solid background.** They asked for a translucent fill
+  that the build leaves out, so a notification was see-through over the page
+  behind it. They now use the solid fill of menus and tooltips
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Danger buttons respond to the pointer.** The red buttons that delete, remove
+  or revoke asked for a stronger red fill on hover that the build leaves out, so
+  nothing changed under the pointer. Their border now turns red
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Rows and lists highlight under the pointer.** Table rows, the sidebar's
+  links, the assistant's conversations and other clickable lists asked for a
+  translucent grey on hover that the build left out. That hover is now
+  generated, in both themes. On the dark theme script and policy cards, which
+  have a fill of their own, take the solid grey. In Patches ▸ Compliance a device
+  no longer takes the colour of its site's row on the light theme
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Focused controls show one blue outline.** The build leaves the ring's own
+  colour out, so a focused field showed its blue border inside a fainter 2px ring
+  in the default blue, and a focused button that ring round its own border.
+  Fields, buttons, the code editor, the assistant's prompt box and a job card
+  opened from a link now show a single, stronger 2px blue ring
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **The top bar and the assistant's prompt bar use the panel colour.** Both
+  asked for a translucent panel fill that the build left out, so they showed the
+  page colour instead. The theme button also gets a name that screen readers
+  announce ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Creating a user says what is wrong.** The form only greyed out its button,
+  with a faint hint. It now lists the password rules with a tick or a cross on
+  each, says when a username or email address is already taken or an address is
+  malformed, marks those fields in red and keeps the server's error in the
+  dialog when creating fails
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Menus open toward the side with room.** On a narrow window the Columns menu
+  of Devices and Reports could open under the sidebar and be cut off. It and the
+  other drop-down menus now open toward the side that has room
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Deploy to many devices and New check fit their contents.** The deploy dialog
+  cut the labels of its company, site and department filters, and the
+  reliability fields of a new check were cramped. Both dialogs are wider and the
+  filters show their labels whole
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Changing or resetting a password lists the rules.** Change password and the
+  reset screen only checked the length, so a password the server refuses failed
+  on submit with an error in English. They now list the rules with a tick or a
+  cross, as the create-user form does. Editing a user's email address also
+  checks a new address before saving it
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Deleting a script or a patch policy asks first.** Both went at the first
+  click, while policies, tasks and checks ask. They now open the same dialog,
+  with the name of what is being deleted. For a script it also says that the
+  scheduled tasks using it will have nothing to run, and a delete the server
+  refuses shows why instead of doing nothing
+  ([#416](https://github.com/openrmm-project/openrmm/pull/416)).
+- **Fewer unnecessary restarts after macOS updates.** Every successful install,
+  even a Safari update, used to mark the Mac as needing a restart. The agent
+  now checks the update list and installer messages. If the list command fails,
+  the agent still requests a restart after a successful install. Updates run
+  separately so a failure leaves earlier results intact. Updates that need
+  a shutdown appear as **Failed** with instructions to finish them manually
+  ([#401](https://github.com/openrmm-project/openrmm/issues/401)).
+- **Inventory reports only export rows from the selected report and filters.**
+  Switching tabs or changing the client, site or department could put the
+  previous rows under new CSV headers, even after a request failed. The
+  download now waits for a successful response. Hiding every column disables
+  search and CSV export and shows a button to restore all columns for that
+  report. The selection is remembered across reloads
+  ([#414](https://github.com/openrmm-project/openrmm/pull/414)).
 
 ## [0.14.2] - 2026-12-16
 

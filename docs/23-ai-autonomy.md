@@ -23,7 +23,7 @@ model cannot change it, and a tool without a class does not run.
 | Console read | inventory, alerts, jobs, audit, reports, `list_preapproved_actions` | No |
 | Device query | `query_device` | No, **if the role allows it** |
 | Pre-approved action | `run_preapproved_action` | No, **if the role allows it** and an administrator released the script |
-| Change | `propose_script`, bulk deploy, install/uninstall, reboot, restart service, tasks, checks, policies and patch policies, library scripts, script variables, moving or deleting devices | **Always** |
+| Change | `propose_script`, bulk deploy, install/uninstall, reboot, restart service, tasks, checks, policies and patch policies, library scripts, script variables, moving or deleting devices, remote access approval | **Always** |
 | Stop | `cancel_job` | No (it only stops a job) |
 
 Without the permission, `query_device` and `run_preapproved_action` still work:

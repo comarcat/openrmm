@@ -144,7 +144,29 @@ The agent remains CGO-free and invokes native tools:
 - Windows: PowerShell/WUA;
 - Debian/Ubuntu: apt tooling;
 - Fedora/RHEL family: dnf update metadata;
-- macOS: `softwareupdate`.
+- macOS: Before installing, the agent runs `/usr/sbin/softwareupdate -l`
+  again with the C locale. It installs each approved label separately,
+  starting with listed updates that need no action. One failure leaves
+  earlier results intact. All calls share the 45-minute install deadline.
+  The list command gets at most five of those minutes.
+
+A successful install requests a restart when the list says `Action: restart`
+or the installer asks for one. If the list command fails, a successful
+install requests a restart as a precaution. If the command succeeds but a
+label has disappeared, only an explicit installer request sets that flag.
+
+**Manual shutdown on macOS.** When the list says `Action: shut down`, the
+agent leaves that update for an operator to install on the Mac. If only
+the installer reports that the Mac must shut down, shut it down to finish
+the update and scan again. In both cases the update appears as **Failed**
+with instructions. The agent never powers off the Mac. A shutdown requested
+during installation suppresses the automatic restart request for that run.
+A restart already pending from an earlier run remains pending.
+
+On a Mac with Apple silicon, `softwareupdate` installs a macOS update only with
+the password of a user who owns the volume (its `--user` and `--stdinpass`
+options). The agent has no such password, so that install fails and the update
+shows as failed: install it on the Mac, or through an MDM. The agent tries the other approved updates independently within the time limit.
 
 Metadata quality differs by OS: CVEs and classification are as complete as
 what each update mechanism reports.

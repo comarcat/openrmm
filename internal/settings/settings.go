@@ -39,6 +39,17 @@ const (
 	KeyRemoteGuestAccess = "remote.guest_access"
 	// KeyRemoteE2EPolicy sets native remote E2E policy ("preferred" | "required").
 	KeyRemoteE2EPolicy = "remote.e2e_policy"
+	// KeyRemoteShowTechnicianName shows the technician's account username in
+	// the endpoint's remote session chat window instead of the generic label.
+	KeyRemoteShowTechnicianName = "remote.show_technician_name"
+	// KeyRemoteCompanyName is the company name the endpoint's chat window and
+	// approval prompt show next to the logo (empty = none).
+	KeyRemoteCompanyName = "remote.company_name"
+	// KeyRemoteChatLogoPNG holds the base64-encoded normalized PNG logo shown
+	// in the endpoint's remote chat window and approval prompt (empty = OpenRMM default).
+	KeyRemoteChatLogoPNG = "remote.chat_logo_png"
+	// KeyRemoteChatLogoSHA256 holds the lowercase hex SHA-256 of the normalized PNG logo.
+	KeyRemoteChatLogoSHA256 = "remote.chat_logo_sha256"
 	// KeyAIAutonomyPaused turns off everything the AI may do without approval,
 	// for every role, at once (docs/23-ai-autonomy.md). Read on every call.
 	KeyAIAutonomyPaused = "ai.autonomy_paused"
@@ -67,6 +78,8 @@ var publicKeys = map[string]bool{
 	KeyRustDeskEnabled:          true,
 	KeyRemoteGuestAccess:        true,
 	KeyRemoteE2EPolicy:          true,
+	KeyRemoteShowTechnicianName: true,
+	KeyRemoteCompanyName:        true,
 	KeyAIAutonomyPaused:         true,
 	KeyJobsAllowUnapproved:      true,
 	KeyDevicesMacOSName:         true,
@@ -88,6 +101,10 @@ type Editable struct {
 	RustDeskEnabled          bool
 	RemoteGuestAccess        bool
 	RemoteE2EPolicy          string
+	RemoteShowTechnicianName bool
+	RemoteCompanyName        string
+	RemoteChatLogoPNG        string
+	RemoteChatLogoSHA256     string
 	AIAutonomyPaused         bool
 	JobsAllowUnapproved      bool
 	MacOSNameSource          string
@@ -163,7 +180,7 @@ func Effective(ctx context.Context, st *store.Store, cfg *config.Config) (Editab
 		}
 		return row.Value, true, nil
 	}
-	for _, key := range []string{KeyAIProvider, KeyAIBaseURL, KeyAIModel, KeyAIAPIKey, KeyRemoteDefaultProvider, KeyMeshCentralURL, KeyMeshCentralUser, KeyMeshCentralTokenKey, KeyMeshCentralEnabled, KeyMeshCentralMatchHostname, KeyMeshCentralSharedAccount, KeyRustDeskEnabled, KeyRemoteGuestAccess, KeyRemoteE2EPolicy, KeyAIAutonomyPaused, KeyJobsAllowUnapproved, KeyDevicesMacOSName} {
+	for _, key := range []string{KeyAIProvider, KeyAIBaseURL, KeyAIModel, KeyAIAPIKey, KeyRemoteDefaultProvider, KeyMeshCentralURL, KeyMeshCentralUser, KeyMeshCentralTokenKey, KeyMeshCentralEnabled, KeyMeshCentralMatchHostname, KeyMeshCentralSharedAccount, KeyRustDeskEnabled, KeyRemoteGuestAccess, KeyRemoteE2EPolicy, KeyRemoteShowTechnicianName, KeyRemoteCompanyName, KeyRemoteChatLogoPNG, KeyRemoteChatLogoSHA256, KeyAIAutonomyPaused, KeyJobsAllowUnapproved, KeyDevicesMacOSName} {
 		v, ok, err := get(key)
 		if err != nil {
 			return out, fmt.Errorf("load %s: %w", key, err)
@@ -202,6 +219,14 @@ func Effective(ctx context.Context, st *store.Store, cfg *config.Config) (Editab
 			if v == "preferred" || v == "required" {
 				out.RemoteE2EPolicy = v
 			}
+		case KeyRemoteShowTechnicianName:
+			out.RemoteShowTechnicianName = v == "true"
+		case KeyRemoteCompanyName:
+			out.RemoteCompanyName = models.CleanRemoteDisplayName(v)
+		case KeyRemoteChatLogoPNG:
+			out.RemoteChatLogoPNG = v
+		case KeyRemoteChatLogoSHA256:
+			out.RemoteChatLogoSHA256 = v
 		case KeyAIAutonomyPaused:
 			out.AIAutonomyPaused = v == "true"
 		case KeyJobsAllowUnapproved:
@@ -226,16 +251,18 @@ type SaveRequest struct {
 		AutonomyPaused *bool `json:"autonomy_paused"`
 	} `json:"ai"`
 	Remote struct {
-		DefaultProvider    string `json:"default"`
-		MeshCentralURL     string `json:"meshcentral_url"`
-		MeshCentralUser    string `json:"meshcentral_user"`
-		MeshTokenKey       string `json:"meshcentral_token_key"`
-		MeshCentralEnabled *bool  `json:"meshcentral_enabled"`        // nil = preserve current
-		MeshMatchHostname  *bool  `json:"meshcentral_match_hostname"` // nil = preserve current
-		MeshSharedAccount  *bool  `json:"meshcentral_shared_account"` // nil = preserve current
-		RustDeskEnabled    *bool  `json:"rustdesk_enabled"`           // nil = preserve current
-		GuestAccess        *bool  `json:"guest_access"`               // nil = preserve current
-		E2EPolicy          string `json:"e2e_policy"`                 // "" = preserve current
+		DefaultProvider    string  `json:"default"`
+		MeshCentralURL     string  `json:"meshcentral_url"`
+		MeshCentralUser    string  `json:"meshcentral_user"`
+		MeshTokenKey       string  `json:"meshcentral_token_key"`
+		MeshCentralEnabled *bool   `json:"meshcentral_enabled"`        // nil = preserve current
+		MeshMatchHostname  *bool   `json:"meshcentral_match_hostname"` // nil = preserve current
+		MeshSharedAccount  *bool   `json:"meshcentral_shared_account"` // nil = preserve current
+		RustDeskEnabled    *bool   `json:"rustdesk_enabled"`           // nil = preserve current
+		GuestAccess        *bool   `json:"guest_access"`               // nil = preserve current
+		E2EPolicy          string  `json:"e2e_policy"`                 // "" = preserve current
+		ShowTechnicianName *bool   `json:"show_technician_name"`       // nil = preserve current
+		CompanyName        *string `json:"company_name"`               // nil = preserve current, "" = none
 	} `json:"remote"`
 	Jobs struct {
 		AllowUnapproved *bool `json:"allow_unapproved"` // nil = preserve current
@@ -333,6 +360,14 @@ func Save(ctx context.Context, st *store.Store, cfg *config.Config, in SaveReque
 	if e2ePolicy == "" {
 		e2ePolicy = "preferred"
 	}
+	showTechName := current.RemoteShowTechnicianName
+	if in.Remote.ShowTechnicianName != nil {
+		showTechName = *in.Remote.ShowTechnicianName
+	}
+	companyName := current.RemoteCompanyName
+	if in.Remote.CompanyName != nil {
+		companyName = models.CleanRemoteDisplayName(*in.Remote.CompanyName)
+	}
 	autonomyPaused := current.AIAutonomyPaused
 	if in.AI.AutonomyPaused != nil {
 		autonomyPaused = *in.AI.AutonomyPaused
@@ -358,6 +393,8 @@ func Save(ctx context.Context, st *store.Store, cfg *config.Config, in SaveReque
 		{KeyRustDeskEnabled, strconv.FormatBool(rustdesk)},
 		{KeyRemoteGuestAccess, strconv.FormatBool(guestAccess)},
 		{KeyRemoteE2EPolicy, e2ePolicy},
+		{KeyRemoteShowTechnicianName, strconv.FormatBool(showTechName)},
+		{KeyRemoteCompanyName, companyName},
 		{KeyAIAutonomyPaused, strconv.FormatBool(autonomyPaused)},
 		{KeyJobsAllowUnapproved, strconv.FormatBool(allowUnapproved)},
 		{KeyDevicesMacOSName, macOSName},

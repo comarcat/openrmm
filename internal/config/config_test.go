@@ -452,3 +452,17 @@ func TestMCPRateLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestDeviceHistoryRetention(t *testing.T) {
+	t.Setenv("RMM_ADMIN_TOKEN", strings.Repeat("a", 32))
+	for env, want := range map[string]int{"": 365, "30": 30} {
+		t.Setenv("RMM_DEVICE_HISTORY_RETENTION_DAYS", env)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.DeviceHistoryRetentionDays != want {
+			t.Errorf("%q keeps device history for %d days, want %d", env, cfg.DeviceHistoryRetentionDays, want)
+		}
+	}
+}

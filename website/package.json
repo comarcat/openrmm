@@ -11,13 +11,15 @@
   },
   "dependencies": {
     "@astrojs/starlight": "0.43.3",
-    "astro": "7.5.1",
+    "astro": "7.5.2",
     "starlight-links-validator": "0.27.2"
   },
   "overrides": {
+    "css-select": "7.0.0",
     "css-what": "8.1.0",
+    "domutils": "4.1.2",
     "postcss-nested": "8.0.1",
-    "postcss-selector-parser": "7.1.6"
+    "postcss-selector-parser": "7.2.1"
   },
   "engines": {
     "node": ">=22.22.0"

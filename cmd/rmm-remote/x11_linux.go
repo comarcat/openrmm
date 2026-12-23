@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -135,11 +136,48 @@ func xauth(displayNum int) (name, data []byte) {
 	return authFromFile(path, displayNum)
 }
 
+const (
+	maxXauthBytes           = 64 << 10
+	maxX11ScreenDim         = 16384
+	maxX11ImageBytes        = 256 << 20
+	maxX11ControlReplyBytes = 1 << 20
+	maxX11Monitors          = 256
+	x11SetupTimeout         = 5 * time.Second
+)
+
 // authFromFile reads the MIT-MAGIC-COOKIE-1 for a display from a specific
 // Xauthority file (used by seat-following to read the greeter's cookie).
+// Uses O_NOFOLLOW|O_NONBLOCK, verifies a regular file, and caps reads at 64 KiB
+// so a root sidecar can never be stalled on a FIFO or OOMed on /dev/zero.
 func authFromFile(path string, displayNum int) (name, data []byte) {
-	b, err := os.ReadFile(path)
+	return authFromFileVerified(path, displayNum, 0, false)
+}
+
+// authFromFileVerified additionally enforces that the Xauthority file is owned
+// by expectedUID when enforceOwner is true (i.e., when the X server process
+// runs as a non-root user), preventing a user-owned process from pointing -auth
+// at root's or another user's Xauthority file.
+func authFromFileVerified(path string, displayNum int, expectedUID uint32, enforceOwner bool) (name, data []byte) {
+	if path == "" {
+		return nil, nil
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		return nil, nil
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxXauthBytes {
+		return nil, nil
+	}
+	if enforceOwner {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok || st.Uid != expectedUID {
+			return nil, nil
+		}
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxXauthBytes+1))
+	if err != nil || len(b) > maxXauthBytes {
 		return nil, nil
 	}
 	return parseXauth(b, strconv.Itoa(displayNum))
@@ -198,10 +236,77 @@ func newX11() (*x11, error) {
 	return connectX11(conn, name, data)
 }
 
+// dialDisplayVerified opens a local Unix X11 socket and verifies via
+// SO_PEERCRED that the listening server belongs to one of allowedUIDs before
+// any Xauthority cookie is transmitted. Refuses TCP displays for trusted paths.
+func dialDisplayVerified(disp string, allowedUIDs ...uint32) (net.Conn, int, error) {
+	return dialDisplayVerifiedPeer(disp, 0, allowedUIDs...)
+}
+
+// dialDisplayVerifiedPeer additionally verifies that SO_PEERCRED.Pid matches
+// expectedPID (when > 0) so an unprivileged process on an abstract socket
+// cannot impersonate the discovered X server PID.
+func dialDisplayVerifiedPeer(disp string, expectedPID int, allowedUIDs ...uint32) (net.Conn, int, error) {
+	conn, n, err := dialDisplay(disp)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := verifyXServerPeerCred(conn, expectedPID, allowedUIDs); err != nil {
+		_ = conn.Close()
+		return nil, 0, err
+	}
+	return conn, n, nil
+}
+
+// dialXServer opens the display of a server found in /proc and checks that the
+// same server is listening on it. A Wayland compositor opens the socket itself
+// and hands it to Xwayland, so there only the user can be compared.
+func dialXServer(s xServer, allowedUIDs ...uint32) (net.Conn, int, error) {
+	pid := s.pid
+	if s.xwayland {
+		pid = 0
+	}
+	return dialDisplayVerifiedPeer(s.display, pid, allowedUIDs...)
+}
+
+func verifyXServerPeerUID(conn net.Conn, allowedUIDs []uint32) error {
+	return verifyXServerPeerCred(conn, 0, allowedUIDs)
+}
+
+func verifyXServerPeerCred(conn net.Conn, expectedPID int, allowedUIDs []uint32) error {
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		return fmt.Errorf("refusing non-local X11 display transport")
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("x11 peer credential lookup: %w", err)
+	}
+	var cred *unix.Ucred
+	var credErr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, credErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	}); err != nil {
+		return fmt.Errorf("x11 peer credential control: %w", err)
+	}
+	if credErr != nil || cred == nil {
+		return fmt.Errorf("x11 SO_PEERCRED failed: %v", credErr)
+	}
+	if expectedPID > 0 && int(cred.Pid) != expectedPID {
+		return fmt.Errorf("refusing X11 server pid %d (expected %d)", cred.Pid, expectedPID)
+	}
+	for _, allowed := range allowedUIDs {
+		if cred.Uid == allowed {
+			return nil
+		}
+	}
+	return fmt.Errorf("refusing X11 server owned by unexpected uid %d", cred.Uid)
+}
+
 // newX11At connects to an explicit display using a specific Xauthority file —
 // used by seat-following to attach to the active session or the DM greeter.
 func newX11At(display, authPath string) (*x11, error) {
-	conn, dnum, err := dialDisplay(display)
+	conn, dnum, err := dialDisplayVerified(display, allowedXServerUIDs()...)
 	if err != nil {
 		return nil, err
 	}
@@ -209,10 +314,21 @@ func newX11At(display, authPath string) (*x11, error) {
 	return connectX11(conn, name, data)
 }
 
+func newX11AtServer(s xServer, allowedUIDs []uint32) (*x11, error) {
+	conn, dnum, err := dialXServer(s, allowedUIDs...)
+	if err != nil {
+		return nil, err
+	}
+	name, data := authFromFileVerified(s.auth, dnum, s.uid, s.uid != 0)
+	return connectX11(conn, name, data)
+}
+
 // connectX11 performs the X11 setup handshake on an open connection and parses
 // the server reply (root window, screen size, keycode range), then resolves
 // XTEST + the keymap.
 func connectX11(conn net.Conn, name, data []byte) (*x11, error) {
+	_ = conn.SetDeadline(time.Now().Add(x11SetupTimeout))
+	defer conn.SetDeadline(time.Time{})
 	// Connection setup request.
 	req := make([]byte, 0, 64)
 	req = append(req, 'l', 0) // little-endian
@@ -401,6 +517,9 @@ func (x *x11) parseSetup(b []byte) error {
 	if x.width == 0 || x.height == 0 {
 		return fmt.Errorf("x11 reported zero screen size")
 	}
+	if x.width > maxX11ScreenDim || x.height > maxX11ScreenDim || int64(x.width)*int64(x.height)*4 > maxX11ImageBytes {
+		return fmt.Errorf("x11 screen size %dx%d exceeds bounds", x.width, x.height)
+	}
 	x.screenW, x.screenH = x.width, x.height
 	return nil
 }
@@ -519,7 +638,11 @@ func (x *x11) getImageSocket() (*image.RGBA, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := int(le.Uint32(h[4:8])) * 4 // image bytes follow
+	words := uint64(le.Uint32(h[4:8]))
+	if words*4 > maxX11ImageBytes {
+		return nil, fmt.Errorf("x11 GetImage reply too large: %d bytes", words*4)
+	}
+	n := int(words * 4) // image bytes follow
 	if cap(x.raw) < n {
 		x.raw = make([]byte, n)
 	}
@@ -572,7 +695,11 @@ func (x *x11) loadKeymap() {
 		return
 	}
 	perKey := int(h[1])
-	n := int(le.Uint32(h[4:8])) * 4
+	words := uint64(le.Uint32(h[4:8]))
+	if words*4 > maxX11ControlReplyBytes {
+		return
+	}
+	n := int(words * 4)
 	data := make([]byte, n)
 	if _, err := io.ReadFull(x.r, data); err != nil {
 		return
@@ -736,11 +863,18 @@ func (x *x11) monitors() []xMonitor {
 	if err != nil {
 		return nil
 	}
-	body := make([]byte, int(le.Uint32(h[4:]))*4)
+	words := uint64(le.Uint32(h[4:8]))
+	if words*4 > maxX11ControlReplyBytes {
+		return nil
+	}
+	body := make([]byte, int(words*4))
 	if _, err := io.ReadFull(x.r, body); err != nil {
 		return nil
 	}
 	count := int(le.Uint32(h[12:]))
+	if count < 0 || count > maxX11Monitors {
+		count = maxX11Monitors
+	}
 	var out []xMonitor
 	p := 0
 	for i := 0; i < count; i++ {

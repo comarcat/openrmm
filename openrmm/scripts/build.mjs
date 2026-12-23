@@ -44,6 +44,7 @@ const sources = [
   'src/screens-rmm2.jsx',
   'src/screens-reports.jsx',
   'src/screens-patches.jsx',
+  'src/device-history.jsx',
   'src/app.jsx',
 ];
 

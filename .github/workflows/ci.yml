@@ -129,7 +129,12 @@ jobs:
           check-latest: true
       - run: go test ./cmd/agent ./internal/protocol -count=1
       - if: runner.os != 'macOS'
-        run: go test ./cmd/rmm-remote -count=1
+        name: Remote sidecar tests and native chat coverage
+        shell: bash
+        run: |
+          go test ./cmd/rmm-remote -count=1 -coverprofile=remote.out
+          awk '/\/chat_(windows|linux)\.go:/ { total += $2; if ($3 > 0) covered += $2 }
+               END { if (total) printf "Native chat coverage %.1f%% (%d/%d statements)\n", 100 * covered / total, covered, total }' remote.out
 
   macos-remote:
     name: macOS native chat and remote sidecar

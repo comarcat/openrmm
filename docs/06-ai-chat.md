@@ -85,6 +85,7 @@ server (`11-mcp`).
 | `propose_library_script` | `scripts.manage` | **write (gated)** | A library script awaiting review: it cannot run, be scheduled or be released until approved. Unrestricted admins only |
 | `propose_move_devices` | `clients.manage` | **write (gated)** | Propose moving up to 500 devices to a site (and optional department). Changes nothing until a person approves it under Devices ▸ Pending operations |
 | `propose_delete_devices` | `devices.delete` | **write (gated)** | Propose deleting up to 500 devices. The approver must type the device count |
+| `propose_remote_approval` | `devices.remote.approval` | **write (gated)** | Propose requiring the user's approval for remote desktop, turning it off, or inheriting it, on a client, site, department or up to 500 devices, with a reason. Changes nothing until a person approves it in Clients & Sites or Devices |
 | `list_scripts` | `scripts.view` | read | Library scripts: id, name, category, shell, parameters and variable names, review state. No body |
 | `get_editable_object` | the object's view permission | read | What an edit proposal can change of a script, check, task, policy or patch policy: its editable fields, where a check or task applies, a policy's assignments and excluded devices, with names. Scope-filtered |
 | `propose_script_edit` / `propose_check_edit` / `propose_task_edit` / `propose_policy_edit` / `propose_patch_policy_edit` | `scripts.manage` / `checks.manage` / `tasks.manage` / `policies.manage` / `patches.policies.manage` | **write (gated)** | Propose an edit to an existing object (fields, a check's or task's attachments, a policy's assignments and exclusions). **Nothing changes** until a person applies it in the object's screen; see [Edits proposed by the AI](#edits-proposed-by-the-ai). Scripts and policies: unrestricted admins only |
@@ -215,6 +216,19 @@ at that moment:
 The proposal's own checks (the caller's scope, the department belonging to the
 site, the 500-device limit) only keep the AI from asking for what its user could
 not see. They are not what authorises the change.
+
+### Changing remote access approval
+
+`propose_remote_approval` stores a proposal to change
+[who must approve a remote desktop session](08-remote-access.md#hierarchical-remote-access-approval).
+It appears under **Pending remote approval proposals** in Clients & Sites and in
+Devices, with the current and proposed policy, the devices it reaches and the
+reason the assistant gave. A person holding `devices.remote.approval` decides,
+and the server applies it with **that person's** permissions and scope, checked
+again at that moment. A static API token cannot decide a proposal (**403**). A
+proposal expires after seven days, a newer one from the same author replaces an
+older one for the same target, and one author can have 20 waiting. Autonomy never
+covers this tool.
 
 ## High-level tools (OS-aware actions)
 

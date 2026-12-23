@@ -158,7 +158,7 @@ func TestApprovedPatchStaysApprovedThroughItsInstallIntegration(t *testing.T) {
 	wantApproval(t, f, "openssl", PatchApprovalApproved)
 
 	claimed, err := f.st.ClaimApprovedPatches(f.ctx, a1, nil)
-	if err != nil || len(claimed) != 1 {
+	if err != nil || len(claimed.Identifiers) != 1 {
 		t.Fatalf("claim = %v, %v", claimed, err)
 	}
 	if r := wantApproval(t, f, "openssl", PatchApprovalApproved); r.InstallingCount != 1 {

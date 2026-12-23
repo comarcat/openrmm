@@ -27,6 +27,7 @@ var (
 
 	procWTSGetActiveSession     = kernel32.NewProc("WTSGetActiveConsoleSessionId")
 	procCloseHandle             = kernel32.NewProc("CloseHandle")
+	procWaitForSingleObject     = kernel32.NewProc("WaitForSingleObject")
 	procWTSQueryUserToken       = wtsapi32.NewProc("WTSQueryUserToken")
 	procDuplicateTokenEx        = advapi32.NewProc("DuplicateTokenEx")
 	procGetTokenInformation     = advapi32.NewProc("GetTokenInformation")
@@ -81,22 +82,33 @@ type processInformation struct {
 }
 
 func launchSidecar(bin, relay, ticket string, extra ...string) error {
+	_, err := launchSidecarForUID(bin, "", relay, ticket, extra...)
+	return err
+}
+
+func launchSidecarForUID(bin, _ /* uid */, relay, ticket string, extra ...string) (<-chan struct{}, error) {
 	// SendInput cannot synthesize the Windows Secure Attention Sequence. Allow
 	// the LocalSystem remote module to use SendSAS unless an administrator has
 	// explicitly disabled software SAS generation through policy.
 	if err := ensureSoftwareSASPolicy(); err != nil {
 		log.Printf("remote: Ctrl+Alt+Delete unavailable: %v", err)
 	}
-	if err := launchInUserSession(bin, relay, ticket, extra); err != nil {
+	if exited, err := launchInUserSession(bin, relay, ticket, extra); err == nil {
+		return exited, nil
+	} else {
 		log.Printf("remote: user-session launch failed (%v); falling back to direct launch", err)
 		cmd := exec.Command(bin, sidecarArgs(relay, ticket, extra)...)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if e := cmd.Start(); e != nil {
-			return e
+			return nil, e
 		}
-		go cmd.Wait()
+		exited := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(exited)
+		}()
+		return exited, nil
 	}
-	return nil
 }
 
 const softwareSASPolicyPath = `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`
@@ -122,10 +134,10 @@ func ensureSoftwareSASPolicy() error {
 	}
 }
 
-func launchInUserSession(bin, relay, ticket string, extra []string) error {
+func launchInUserSession(bin, relay, ticket string, extra []string) (<-chan struct{}, error) {
 	sid, _, _ := procWTSGetActiveSession.Call()
 	if sid == invalidSessionID {
-		return fmt.Errorf("no active console session")
+		return nil, fmt.Errorf("no active console session")
 	}
 	// Run the sidecar as SYSTEM (the agent's own token when installed as a
 	// service) placed into the interactive session. SYSTEM integrity is required
@@ -134,20 +146,20 @@ func launchInUserSession(bin, relay, ticket string, extra []string) error {
 	hProc, _, _ := procGetCurrentProcess.Call()
 	var hToken uintptr
 	if r, _, e := procOpenProcessToken.Call(hProc, tokenDuplicate|tokenQuery, uintptr(unsafe.Pointer(&hToken))); r == 0 {
-		return fmt.Errorf("OpenProcessToken: %v", e)
+		return nil, fmt.Errorf("OpenProcessToken: %v", e)
 	}
 	defer procCloseHandle.Call(hToken)
 
 	var hDup uintptr
 	if r, _, e := procDuplicateTokenEx.Call(hToken, maximumAllowed, 0, securityImpersonation, tokenPrimary, uintptr(unsafe.Pointer(&hDup))); r == 0 {
-		return fmt.Errorf("DuplicateTokenEx: %v", e)
+		return nil, fmt.Errorf("DuplicateTokenEx: %v", e)
 	}
 	defer procCloseHandle.Call(hDup)
 
 	// Move the duplicated token into the active console session.
 	sessID := uint32(sid)
 	if r, _, e := procSetTokenInformation.Call(hDup, tokenSessionID, uintptr(unsafe.Pointer(&sessID)), uintptr(unsafe.Sizeof(sessID))); r == 0 {
-		return fmt.Errorf("SetTokenInformation(session): %v", e)
+		return nil, fmt.Errorf("SetTokenInformation(session): %v", e)
 	}
 
 	var env uintptr
@@ -179,10 +191,15 @@ func launchInUserSession(bin, relay, ticket string, extra []string) error {
 		0, 0, 0, flags, envArg, 0,
 		uintptr(unsafe.Pointer(&si)), uintptr(unsafe.Pointer(&pi)))
 	if r == 0 {
-		return fmt.Errorf("CreateProcessAsUser: %v", e)
+		return nil, fmt.Errorf("CreateProcessAsUser: %v", e)
 	}
-	procCloseHandle.Call(pi.hProcess)
 	procCloseHandle.Call(pi.hThread)
+	exited := make(chan struct{})
+	go func(h uintptr) {
+		defer procCloseHandle.Call(h)
+		procWaitForSingleObject.Call(h, 0xFFFFFFFF)
+		close(exited)
+	}(pi.hProcess)
 	log.Printf("remote: sidecar launched in session %d", sid)
-	return nil
+	return exited, nil
 }

@@ -84,6 +84,9 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 			if _, err = tx.Exec(ctx, `UPDATE agent_patch_scan_state SET status='timed_out',error_code='timeout',deadline=NULL,consecutive_failures=consecutive_failures+1 WHERE agent_id=$1`, agentID); err != nil {
 				return err
 			}
+			if err = recordPatchScanFailure(ctx, tx, agentID, "timeout"); err != nil {
+				return err
+			}
 			return tx.Commit(ctx)
 		}
 	}
@@ -119,6 +122,13 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 		if _, err = tx.Exec(ctx, `UPDATE agent_patch_scan_state SET status='failed',deadline=NULL,error_code=$2,
    last_attempt=CASE WHEN $3 THEN last_attempt ELSE now() END,consecutive_failures=consecutive_failures+1 WHERE agent_id=$1`, agentID, code, answersPending); err != nil {
 			return err
+		}
+		// Only the answer to a scan the server asked for: an agent may report
+		// as often as it likes.
+		if answersPending {
+			if err = recordPatchScanFailure(ctx, tx, agentID, code); err != nil {
+				return err
+			}
 		}
 		return tx.Commit(ctx)
 	}
@@ -493,30 +503,37 @@ func (s *Store) ApprovedIdentifiers(ctx context.Context, agentID string) ([]stri
 	return out, rows.Err()
 }
 
-// ClaimApprovedPatches atomically moves approved patches into installing and
-// returns the exact identifiers claimed. Callers must dispatch only this list;
-// never pass an empty list to an endpoint package manager as "install all".
-func (s *Store) ClaimApprovedPatches(ctx context.Context, agentID string, identifiers []string) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `UPDATE agent_patches ap SET status='installing', error='', install_claimed_at=now()
+// ClaimApprovedPatches reserves exactly the approved identifiers and registers
+// the request for reboot tracking in the same statement. Never send an empty list.
+func (s *Store) ClaimApprovedPatches(ctx context.Context, agentID string, identifiers []string) (protocol.PatchInstallMsg, error) {
+	msg := protocol.PatchInstallMsg{RequestID: newID()}
+	rows, err := s.pool.Query(ctx, `WITH claimed AS (
+		UPDATE agent_patches ap SET status='installing', error='', install_claimed_at=now(), install_request_id=$3
 		FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND ap.status='approved'
+		AND EXISTS (SELECT 1 FROM agents WHERE id=$1 AND revoked_at IS NULL)
 		AND ($2::text[] IS NULL OR p.identifier = ANY($2))
-		RETURNING p.identifier`, agentID, nilIfEmpty(identifiers))
+		RETURNING p.identifier
+	), registered AS (
+		INSERT INTO agent_reboot_patch_results (agent_id, request_id, dispatched_at)
+		SELECT $1, $3, now() WHERE EXISTS (SELECT 1 FROM claimed)
+	) SELECT identifier FROM claimed`, agentID, nilIfEmpty(identifiers), msg.RequestID)
 	if err != nil {
-		return nil, err
+		return protocol.PatchInstallMsg{}, err
 	}
 	defer rows.Close()
-	return scanStrings(rows)
+	msg.Identifiers, err = scanStrings(rows)
+	return msg, err
 }
 
-// RequeueClaimedPatches restores a claim when the command could not be queued
-// to a live agent. It never changes a result that has already been processed.
-func (s *Store) RequeueClaimedPatches(ctx context.Context, agentID string, identifiers []string) error {
-	if len(identifiers) == 0 {
-		return nil
-	}
-	_, err := s.pool.Exec(ctx, `UPDATE agent_patches ap SET status='approved'
-		FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND ap.status='installing'
-		AND p.identifier = ANY($2)`, agentID, identifiers)
+// RequeueClaimedPatches releases only this undelivered attempt. A concurrent
+// scan can change the status, and a later dispatch can replace the claim.
+func (s *Store) RequeueClaimedPatches(ctx context.Context, agentID, requestID string) error {
+	_, err := s.pool.Exec(ctx, `WITH cancelled AS (
+		DELETE FROM agent_reboot_patch_results
+		WHERE agent_id=$1 AND request_id=$2 AND recorded_at IS NULL RETURNING request_id
+	) UPDATE agent_patches SET install_claimed_at=NULL, install_request_id=NULL,
+		status=CASE WHEN status='installing' THEN 'approved' ELSE status END
+		WHERE agent_id=$1 AND install_request_id IN (SELECT request_id FROM cancelled)`, agentID, requestID)
 	return err
 }
 
@@ -547,15 +564,32 @@ func (s *Store) RecordPatchInstallRequest(ctx context.Context, agentID, requestI
 	return err
 }
 
-// DeletePatchInstallRequest removes an unconsumed server-dispatched request ID
-// when queuing the install frame to the agent failed.
-func (s *Store) DeletePatchInstallRequest(ctx context.Context, agentID, requestID string) error {
-	if !validPatchRequestID(requestID) {
-		return nil
+// Windows may return more than one update for a KB. Keep the first failure
+// and combine restart requirements only among successful results.
+func patchOutcomes(results []protocol.PatchResultItem) []protocol.PatchResultItem {
+	var out []protocol.PatchResultItem
+	seen := make(map[string]int, len(results))
+	for _, r := range results {
+		if r.Identifier == "" || cleanPatchText(r.Identifier) != r.Identifier {
+			continue
+		}
+		if r.Success {
+			r.Error = ""
+		} else {
+			r.Error = cleanPatchText(r.Error)
+			r.RebootRequired = false
+		}
+		if i, ok := seen[r.Identifier]; ok {
+			if out[i].Success {
+				r.RebootRequired = r.Success && (out[i].RebootRequired || r.RebootRequired)
+				out[i] = r
+			}
+			continue
+		}
+		seen[r.Identifier] = len(out)
+		out = append(out, r)
 	}
-	_, err := s.pool.Exec(ctx, `DELETE FROM agent_reboot_patch_results
-		WHERE agent_id=$1 AND request_id=$2 AND recorded_at IS NULL`, agentID, requestID)
-	return err
+	return out
 }
 
 // ApplyPatchResult updates agent_patches from an install run and flags a pending
@@ -566,33 +600,49 @@ func (s *Store) ApplyPatchResult(ctx context.Context, agentID string, res *proto
 		return err
 	}
 	defer tx.Rollback(ctx)
-	for _, r := range res.Results {
-		status := models.PatchStatusInstalled
-		var installedAt any = time.Now()
-		if !r.Success {
-			status, installedAt = models.PatchStatusFailed, nil
+	// Consume the dispatch before processing any item. A replay must not
+	// take the place of a later attempt, even if it names the same patch.
+	if res.RequestID != "" {
+		if !validPatchRequestID(res.RequestID) {
+			return nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE agent_patches ap SET status=$3, installed_at=$4, error=$5, install_result_at=now()
-			FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND p.identifier=$2`,
-			agentID, cleanPatchText(r.Identifier), status, installedAt, cleanPatchText(r.Error)); err != nil {
+		tag, err := tx.Exec(ctx, `UPDATE agent_reboot_patch_results SET recorded_at=clock_timestamp()
+			WHERE agent_id=$1 AND request_id=$2 AND recorded_at IS NULL
+			  AND EXISTS (SELECT 1 FROM agents WHERE id=$1 AND revoked_at IS NULL)`, agentID, res.RequestID)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+	}
+	for _, r := range patchOutcomes(res.Results) {
+		status, kind := models.PatchStatusInstalled, "patch_installed"
+		if !r.Success {
+			status, kind = models.PatchStatusFailed, "patch_failed"
+		}
+		// A scan can change 'installing' before the reply. Use the outstanding
+		// claim, including for older agents that do not echo the request ID.
+		// Only rows updated here produce events, with the same outcome.
+		if _, err := tx.Exec(ctx, `WITH applied AS (
+			UPDATE agent_patches ap SET status=$3, installed_at=CASE WHEN $3='installed' THEN now() END,
+				error=$4, install_result_at=now(), install_request_id=NULL
+			FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND p.identifier=$2
+			  AND ap.install_claimed_at IS NOT NULL
+			  AND (ap.install_result_at IS NULL OR ap.install_result_at < ap.install_claimed_at)
+			  AND ($5::text='' OR ap.install_request_id=$5)
+			RETURNING ap.agent_id, p.identifier, p.title, p.kb, p.classification
+		) INSERT INTO device_events (agent_id, kind, title, detail)
+			SELECT agent_id, $6::text, left(COALESCE(NULLIF(title, ''), identifier), 500),
+				jsonb_build_object('identifier', left(identifier, 500), 'kb', left(kb, 500), 'classification', classification,
+					'error', $7::text, 'reboot_required', $8::boolean)
+			FROM applied`, agentID, r.Identifier, status, r.Error, res.RequestID, kind, truncateEventText(r.Error), r.RebootRequired); err != nil {
 			return err
 		}
 	}
 	switch {
-	case validPatchRequestID(res.RequestID):
-		// Only consume a server-dispatched request ID once. Even when
-		// RebootRequired is false, marking it recorded prevents a compromised
-		// agent from replaying the same ID later with RebootRequired=true.
-		if _, err := tx.Exec(ctx, `WITH consumed AS (
-			UPDATE agent_reboot_patch_results
-			SET recorded_at = clock_timestamp()
-			WHERE agent_id = $1 AND request_id = $2 AND recorded_at IS NULL
-			  AND EXISTS (SELECT 1 FROM agents WHERE id = $1 AND revoked_at IS NULL)
-			RETURNING agent_id
-		) UPDATE agents SET reboot_pending=TRUE, reboot_patch_required=TRUE,
+	case res.RequestID != "" && res.RebootRequired:
+		if _, err := tx.Exec(ctx, `UPDATE agents SET reboot_pending=TRUE, reboot_patch_required=TRUE,
 			reboot_patch_required_at=clock_timestamp(),
 			reboot_pending_since=COALESCE(reboot_pending_since, now())
-			WHERE $3 AND id IN (SELECT agent_id FROM consumed)`, agentID, res.RequestID, res.RebootRequired); err != nil {
+			WHERE id=$1 AND revoked_at IS NULL`, agentID); err != nil {
 			return err
 		}
 	case res.RequestID == "" && res.RebootRequired:

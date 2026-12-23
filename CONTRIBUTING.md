@@ -47,8 +47,11 @@ export RMM_TEST_DATABASE_URL='postgres://rmm:rmm@localhost:5432/rmm_test?sslmode
 make test
 ```
 
-CI sets no `RMM_TEST_DATABASE_URL`, so integration tests skip there. Run them
-locally before you trust a change to anything security-relevant.
+On a pull request only the *Database migrations* workflow sets
+`RMM_TEST_DATABASE_URL`. It runs every package against PostgreSQL when the change
+touches Go code or the schema; the Go tests of the *CI* workflow skip the
+integration tests. Run them locally before you trust a change to anything
+security-relevant.
 
 New database-backed tests should take a schema of their own through
 `storetest.NewSchema`, not truncate shared tables — a truncate reaches into

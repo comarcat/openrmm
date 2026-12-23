@@ -2,12 +2,14 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/p1ngu/rmm/internal/hub"
 	"github.com/p1ngu/rmm/internal/store"
 	"github.com/p1ngu/rmm/internal/store/storetest"
 )
@@ -103,5 +105,41 @@ func TestTickHonoursDisabledAuditRetentionIntegration(t *testing.T) {
 	}
 	if purged != 0 {
 		t.Errorf("a purge ran with retention disabled (%d purge records)", purged)
+	}
+}
+
+// The daily sweep trims device history by the days the server is set to keep.
+func TestTickRunsDeviceHistoryRetentionIntegration(t *testing.T) {
+	databaseURL := os.Getenv("RMM_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("RMM_TEST_DATABASE_URL is not set")
+	}
+	st := storetest.NewSchema(t, "scheduler_history_retention", databaseURL)
+	ctx := context.Background()
+	a, err := st.CreateAgent(ctx, "history", "linux", "amd64", "test", "token", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A restart is dated when the device booted: 40 days ago.
+	for _, days := range []int{100, 40} {
+		if err := st.UpsertInventory(ctx, a.ID, []byte(fmt.Sprintf(`{"hostname":"history","uptime_sec":%d}`, days*86400))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restarts := func() int {
+		t.Helper()
+		items, _, err := st.DeviceHistory(ctx, store.DeviceHistoryQuery{AgentID: a.ID, Categories: map[string]bool{store.HistoryDevice: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(items)
+	}
+	New(st, hub.New(), nil, nil).WithDeviceHistoryRetention(60).tick(ctx)
+	if n := restarts(); n != 1 {
+		t.Fatalf("%d restarts left with 60 days kept, want 1", n)
+	}
+	New(st, hub.New(), nil, nil).WithDeviceHistoryRetention(30).tick(ctx)
+	if n := restarts(); n != 0 {
+		t.Fatalf("%d restarts left with 30 days kept, want 0", n)
 	}
 }

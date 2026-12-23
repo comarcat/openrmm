@@ -326,7 +326,7 @@ function ComplianceTab({ navigate } = {}) {
                   {entries.map((entry) => {
                     if (entry.kind !== 'agent') return <window.FleetTree.GroupRow key={entry.key} node={entry} colSpan={11} onToggle={tree.toggle} />;
                     const r = entry.row;
-                    return <tr key={entry.key} data-agent-id={r.agent_id} className="border-b border-line hover:bg-white/[0.02] [.light_&]:hover:bg-elevated">
+                    return <tr key={entry.key} data-agent-id={r.agent_id} className="border-b border-line hover:bg-elevated/50">
                       <td className={cx('py-2 text-ink font-medium whitespace-nowrap', tree.mode === 'tree' ? (entry.depth === 3 ? 'ps-16 pe-4' : 'ps-12 pe-4') : 'px-4')}>
                         {canOpenDevice
                           ? <button type="button" data-open-device={r.agent_id} title={t('site.openDevice')} onClick={() => setOpenDevice(r.agent_id)}
@@ -475,6 +475,7 @@ function PoliciesTab() {
   const [page, setPage] = useState(0);
   const [editing, setEditing] = useState(null);
   const [activating, setActivating] = useState(null);
+  const [deleting, setDeleting] = useState(null);
   const pols = q.data?.policies || [];
   const needle = search.trim().toLowerCase();
   const filtered = !needle ? pols : pols.filter((p) => [
@@ -533,7 +534,7 @@ function PoliciesTab() {
                   <div className="flex gap-1.5 shrink-0">
                     {!p.enabled && <Button size="sm" variant="primary" icon="check" onClick={() => setActivating(p)}>{t('patchpol.activate')}</Button>}
                     <Button size="sm" variant="ghost" icon="edit" onClick={() => setEditing(p)}>{t('action.edit')}</Button>
-                    <Button size="sm" variant="ghost" icon="trash" onClick={() => del(p)} />
+                    <Button size="sm" variant="ghost" icon="trash" title={t('action.delete')} onClick={() => setDeleting(p)} />
                   </div>
                 )}
               </div>
@@ -547,6 +548,8 @@ function PoliciesTab() {
           </>)}
       {editing && <PolicyModal policy={editing} onClose={() => setEditing(null)} />}
       {activating && <PatchPolicyActivation policy={activating} onClose={() => setActivating(null)} />}
+      <ConfirmDialog open={!!deleting} onClose={() => setDeleting(null)} onConfirm={() => del(deleting)} danger
+        title={t('patchpol.deleteTitle')} body={t('patchpol.deleteBody', { name: deleting?.name })} confirmLabel={t('action.delete')} />
     </div>
   );
 }

@@ -981,6 +981,7 @@ test('Clients & Sites SiteDetail pages devices across departments, scopes select
       EnrollCommands: 'EnrollCommands',
       DeviceMoveModal: 'DeviceMoveModal',
       DeviceDetail: 'DeviceDetail',
+      RemoteApprovalSelect: 'RemoteApprovalSelect',
       formatList: (xs) => xs.join(', '),
       window: {
         dataBus: { emit() {} },

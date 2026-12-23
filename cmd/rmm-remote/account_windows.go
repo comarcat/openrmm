@@ -21,16 +21,25 @@ const (
 // reach the UAC prompt), so the process's own account says nothing about who
 // is at the machine; the session does. Empty at the sign-in screen.
 func sessionAccount() string {
+	if account := consoleAccount(); account != "" {
+		return account
+	}
+	return processAccount()
+}
+
+// consoleAccount requires a successful lookup of the interactive user. Use it
+// for consent, where the process account cannot establish who is at the screen.
+func consoleAccount() string {
 	var buf *uint16
 	var size uint32
 	r, _, _ := procWTSQuerySessionInformationW.Call(0, wtsCurrentSession, wtsUserName,
 		uintptr(unsafe.Pointer(&buf)), uintptr(unsafe.Pointer(&size)))
 	if r == 0 || buf == nil {
-		return processAccount()
+		return ""
 	}
 	defer procWTSFreeMemory.Call(uintptr(unsafe.Pointer(buf)))
-	if a := accountName(syscall.UTF16ToString(unsafe.Slice(buf, size/2))); a != "" {
-		return a
+	if size < 2 {
+		return ""
 	}
-	return processAccount()
+	return accountName(syscall.UTF16ToString(unsafe.Slice(buf, size/2)))
 }

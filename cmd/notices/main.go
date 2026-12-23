@@ -153,6 +153,11 @@ func goModules() ([]component, error) {
 			if err != nil || len(files) == 0 {
 				return nil, fmt.Errorf("%s %s: no licence file in %q (run `go mod download`)", m.Path, version, dir)
 			}
+			// The Go fonts embedded in the Linux chat and approval dialog
+			// carry their own copyright notice alongside the font files.
+			if m.Path == "golang.org/x/image" {
+				files = append(files, filepath.Join(dir, "font", "gofont", "ttfs", "README"))
+			}
 			seen[m.Path] = component{name: m.Path, version: version, files: files}
 		}
 	}

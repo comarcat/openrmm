@@ -40,11 +40,13 @@ Managed endpoints.
 | device_key_issue, pending_device_public_key | text | active key review state (`''` / `changed` / `missing` / `outdated` / `duplicate`) and the last conflicting key presented (migration 043) |
 | device_key_issue_since, device_key_issue_seen_at, device_key_issue_ip, device_key_issue_version, device_key_issue_count | timestamptz / text / int | timing, source address, agent version and observation count for the active key review (migration 043) |
 | device_key_changed_at, device_key_changed_by | timestamptz / text | last administrator-approved key change, shown by browsers that remembered the previous key (migration 043) |
+| remote_approval_required | boolean | the device's own remote access approval: `true`, `false`, or `NULL` to inherit from its department, site or client (migration 052) |
 
 ### `device_groups`
 **Departments**: a group bound to a site (`id`, `name`, `site_id` FK → sites
-cascade, `created_at`). Company > Site > Department — a group never spans
-companies/sites; optional. An agent's `group_id` must point at a department of
+cascade, `created_at`, and `remote_approval_required`, as on `agents`). Company >
+Site > Department — a group never spans companies/sites; optional. An agent's
+`group_id` must point at a department of
 the agent's own site.
 
 ### `enroll_tokens`
@@ -176,7 +178,9 @@ connect_url, created_by, expires_at). Native/files/terminal sessions additionall
 store independent `viewer_ticket_hash` and `agent_ticket_hash` values plus
 single-use timestamps, and `e2e` (migration 042, whether the session uses
 end-to-end encryption); raw tickets are returned only at session creation and are
-never persisted.
+never persisted. Migration 052 adds `require_approval` (the person at the device
+must allow the session) and `consent_decision` (`approved`, `denied`, `timeout`,
+`no_user` or `unsupported`, once the device reports it).
 
 ### `remote_shares`
 One-time guest invitations to a device's screen (migration 020,
@@ -221,15 +225,20 @@ offset drifts while entries arrive at the top. See
 
 ### `chat_sessions` / `chat_messages`
 Conversations with the AI. `chat_sessions.created_by` owns the session (private
-to its creator). `chat_messages` stores `role`, `content`, `tool_calls` (jsonb),
-`tool_call_id`, `name` — mirroring the OpenAI-compatible schema so history can be
-replayed to the model verbatim.
+to its creator). Migration 054 adds `pinned_at` (nullable timestamp), which pins a
+conversation to the top of its owner's sidebar, and `title_custom` (boolean), set
+when the owner renames it so that messages no longer name it automatically.
+`chat_messages` stores `role`, `content`, `tool_calls` (jsonb), `tool_call_id`,
+`name` — mirroring the OpenAI-compatible schema so history can be replayed to the
+model verbatim.
 
 ### `clients` / `sites`
 The org hierarchy. `clients` (id, name, created_at) is a customer/organization;
 `sites` (id, `client_id` FK → clients, name, created_at) is a location under a
 client. An agent's `site_id` places it in this tree; deleting a client cascades
 to its sites, and a deleted site nulls the agents'/enroll-tokens' `site_id`.
+Both carry `remote_approval_required` (migration 052): `true`, `false` or `NULL`
+(inherit; on a client, off).
 
 ### `scripts`
 Reusable script library: `id`, `name`, `description`, `category`,
@@ -454,6 +463,18 @@ raised, acknowledged, suppressed, resolved, reopened, and `task_run` when a task
 that runs on check failure started, failed to start or was over its limit for it. The alert row holds current
 state; this holds how it got there.
 
+### `device_events`
+What a device's [History tab](29-device-history.md) shows that no other table
+keeps: `kind` (`patch_installed`, `patch_failed`, `patch_scan_failed`,
+`restarted`, `agent_updated`, `online`, `offline`), `title` (the patch's),
+`detail` jsonb (identifier and error of a patch, error category of a scan, the
+versions of an agent update or an estimated restart flag) and `created_at`.
+For restarts, the timestamp records when the server observed a changed boot ID.
+Without a boot ID, it records the estimated boot time and `detail.estimated` is
+true. The trigger `agents_device_events` on `agents` writes the last
+four kinds and keeps the newest 1,000 of each per device. Rows go after
+`RMM_DEVICE_HISTORY_RETENTION_DAYS` (365), or with the device.
+
 ### `alert_suppressions`
 A silence or maintenance window (`kind` = `silence`/`maintenance`, `ends_at`,
 `reason`, author). Lets a known-noisy condition or a planned window stop mailing
@@ -479,6 +500,8 @@ must be recovered separately with the database backup.
 `agent_patches` tracks each device's missing/approved/installing/installed/failed/
 excluded state, with server times for the install claim (`install_claimed_at`)
 and its result (`install_result_at`) so an older scan cannot reopen them.
+Migration 056 adds `install_request_id` for each outstanding install. The
+server clears it on completion or if it cannot queue the install.
 `agent_patch_scan_state` holds one row per device: the current scan request and
 its deadline, the last attempt and last success, the last refreshed catalog,
 the scan source and the failure count used for backoff (migration 049). `patch_approvals` stores the latest global/client/site/agent
@@ -523,6 +546,17 @@ Moves and deletions of devices **proposed** by the AI or an MCP client. `kind`
 `rejected`; `proposed_by` and, once decided, `decided_by` (enforced by a check);
 `result` jsonb with per-device outcomes. Deleting the destination site or
 department deletes a pending move to it.
+
+### `remote_approval_proposals`
+
+Changes to remote access approval **proposed** by the AI or an MCP client
+(migration 053). `scope_type` is `client`, `site` or `group`, with `target_id`,
+or `agent`, with 1–500 `agent_ids`; `required` is the proposed value; `reason`
+(500 characters at most) is shown to the person deciding. `status`
+`awaiting_approval` → `completed` or `rejected`, in the same transaction as the
+change (`approved` and `failed` are reserved); `proposed_by` and, once decided,
+`decided_by` (enforced by a check); `result` jsonb. A proposal expires after
+seven days (`expires_at`), and deleting its target rejects it.
 
 ### Single sign-on tables
 

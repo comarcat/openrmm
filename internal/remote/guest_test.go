@@ -29,6 +29,7 @@ func TestGuestPolicyFromViewer(t *testing.T) {
 		{"key", text, `{"t":"k","code":65,"down":true}`, false, true},
 		{"clipboard", text, `{"t":"clip","text":"x","paste":true}`, false, false},
 		{"chat", text, `{"t":"chat","text":"hi"}`, false, false},
+		{"guest joined notice", text, `{"t":"guest_joined","name":"Technician"}`, false, false},
 		{"ctrl alt delete", text, `{"t":"cad"}`, false, false},
 		{"input lock", text, `{"t":"lockinput","enable":true}`, false, false},
 		{"uac", text, `{"t":"uac","enable":true}`, false, false},

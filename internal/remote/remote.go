@@ -39,6 +39,10 @@ var ErrAgentEncryptionRequired = errors.New("this device must update before star
 // paused meanwhile; they never fall back to the unencrypted relay.
 var ErrDeviceKeyIssue = errors.New("this device's encryption identity needs an administrator's review before a remote session")
 
+// ErrAgentRemoteApprovalRequired indicates that an older agent needs to update
+// before it can host an approval-gated native remote desktop session.
+var ErrAgentRemoteApprovalRequired = errors.New("this device must update to agent " + models.MinAgentVersionRemoteApproval + " or later before starting an approval-gated remote session")
+
 // Provider opens a remote-access session to an agent.
 type Provider interface {
 	Name() string
@@ -65,6 +69,20 @@ type StartOptions struct {
 	// MeshUser is the caller's own MeshCentral account, as an administrator
 	// set it for them; "" when they have none.
 	MeshUser string
+	// RequireApproval gates native desktop capture and input behind end-user consent.
+	RequireApproval bool
+	// ApprovalTimeoutSec bounds how long the endpoint approval prompt waits.
+	ApprovalTimeoutSec int
+	// RequesterName is the server-supplied technician username shown in the approval prompt.
+	RequesterName string
+	// ChatTechName is the technician username shown in the endpoint chat window
+	// when remote.show_technician_name is enabled (empty = default "Technician").
+	ChatTechName string
+	// ChatCompanyName is remote.company_name, shown next to the logo.
+	ChatCompanyName string
+	// ChatLogoSHA256 / ChatLogoPNG carry the normalized custom company chat logo.
+	ChatLogoSHA256 string
+	ChatLogoPNG    string
 }
 
 // Manager holds the configured providers and shared dependencies.
@@ -86,6 +104,7 @@ type Manager struct {
 	rustdeskEnabled   bool
 	e2ePolicy         string
 	providers         map[string]Provider
+	agentLogoSHA      map[string]string
 
 	// pending correlates on-demand remote_query requests with their replies.
 	pendingMu sync.Mutex
@@ -136,12 +155,49 @@ func (m *Manager) SetE2EPolicy(policy string) {
 	m.e2ePolicy = policy
 }
 
+func validLowerHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// SetAgentLogoSHA records the custom remote chat logo hash last reported cached
+// by a connected agent so brokerRelay can omit ChatLogoPNG when already cached.
+// Only strictly valid 64-char lowercase hex SHA-256 digests are retained.
+func (m *Manager) SetAgentLogoSHA(agentID, sha string) {
+	if m == nil || agentID == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.agentLogoSHA == nil {
+		m.agentLogoSHA = map[string]string{}
+	}
+	if !validLowerHexSHA256(sha) {
+		delete(m.agentLogoSHA, agentID)
+	} else {
+		m.agentLogoSHA[agentID] = sha
+	}
+	m.mu.Unlock()
+}
+
+// ClearAgentLogoSHA forgets an offline agent's cached logo digest.
+func (m *Manager) ClearAgentLogoSHA(agentID string) {
+	m.SetAgentLogoSHA(agentID, "")
+}
+
 // NewManager wires up all providers.
 func NewManager(s *store.Store, h *hub.Hub, meshURL, meshTokenKey, meshUser string, meshEnabled, rustdeskEnabled bool) *Manager {
 	m := &Manager{store: s, hub: h, meshURL: meshURL,
 		meshTokenKey: meshTokenKey, meshUser: meshUser, meshEnabled: meshEnabled, meshSharedAccount: true, rustdeskEnabled: rustdeskEnabled,
 		e2ePolicy: "preferred",
-		providers: map[string]Provider{}, pending: map[string]chan protocol.RemoteQueryResultMsg{}}
+		providers: map[string]Provider{}, agentLogoSHA: map[string]string{}, pending: map[string]chan protocol.RemoteQueryResultMsg{}}
 	register := func(p Provider) { m.providers[p.Name()] = p }
 	register(&nativeProvider{m: m})
 	register(&filesProvider{m: m})
@@ -243,6 +299,9 @@ func (m *Manager) persist(ctx context.Context, rs *models.RemoteSession) error {
 	if rs.Provider == "native" || rs.Provider == "files" || rs.Provider == "terminal" {
 		fields["e2e"] = fmt.Sprint(rs.E2E)
 	}
+	if rs.Provider == "native" && rs.RequireApproval {
+		fields["require_approval"] = "true"
+	}
 	if rs.MatchedBy != "" {
 		// How an external provider found the device: a linked id, or a name
 		// that another computer could share.
@@ -263,13 +322,19 @@ func (m *Manager) persist(ctx context.Context, rs *models.RemoteSession) error {
 // agent and viewer. The relay pairs peers by non-secret session id. kind tells
 // the agent which module to attach (desktop sidecar vs. elevated terminal); it is
 // also recorded as the session provider so the audit/list reflect what was opened.
-func (m *Manager) brokerRelay(ctx context.Context, agent *models.Agent, createdBy, provider, kind string, allowFiles *bool, noChat bool, guestMode, viewerKey string) (*models.RemoteSession, error) {
+func (m *Manager) brokerRelay(ctx context.Context, agent *models.Agent, createdBy, provider, kind string, allowFiles *bool, opts StartOptions) (*models.RemoteSession, error) {
 	if !m.hub.IsOnline(agent.ID) {
 		return nil, fmt.Errorf("agent %s is offline", agent.ID)
 	}
 	m.mu.RLock()
 	e2ePolicy := m.e2ePolicy
+	cachedLogoSHA := m.agentLogoSHA[agent.ID]
 	m.mu.RUnlock()
+
+	requireApproval := provider == "native" && opts.GuestMode == "" && opts.RequireApproval
+	if requireApproval && !models.AgentVersionAtLeast(agent.Version, models.MinAgentVersionRemoteApproval) {
+		return nil, ErrAgentRemoteApprovalRequired
+	}
 
 	// Once a device has pinned its P-256 identity key, E2E is permanently
 	// required for that device (anti-downgrade ratchet). Only pre-0.13 devices
@@ -282,7 +347,7 @@ func (m *Manager) brokerRelay(ctx context.Context, agent *models.Agent, createdB
 		return nil, ErrAgentEncryptionRequired
 	}
 
-	if useE2E && e2e.ValidatePublicKey(viewerKey) != nil {
+	if useE2E && e2e.ValidatePublicKey(opts.ViewerKey) != nil {
 		return nil, fmt.Errorf("a valid E2E viewer key is required")
 	}
 
@@ -297,11 +362,17 @@ func (m *Manager) brokerRelay(ctx context.Context, agent *models.Agent, createdB
 		AgentTicket:     agentTicket,
 		E2E:             useE2E,
 		DevicePublicKey: agent.DevicePublicKey,
+		RequireApproval: requireApproval,
 		CreatedBy:       createdBy,
 		ExpiresAt:       time.Now().Add(sessionTTL),
 	}
 	if err := m.persist(ctx, rs); err != nil {
 		return nil, err
+	}
+
+	timeoutSec := opts.ApprovalTimeoutSec
+	if requireApproval && timeoutSec <= 0 {
+		timeoutSec = models.DefaultRemoteApprovalTimeoutSec
 	}
 
 	// Tell the agent to connect the requested remote module to the relay.
@@ -311,12 +382,27 @@ func (m *Manager) brokerRelay(ctx context.Context, agent *models.Agent, createdB
 		Token:       agentTicket,
 		Kind:        kind,
 		AllowFiles:  allowFiles,
-		NoChat:      noChat,
+		NoChat:      opts.NoChat,
 		E2E:         useE2E,
-		GuestMode:   guestMode,
+		GuestMode:   opts.GuestMode,
+	}
+	if provider == "native" && opts.GuestMode == "" {
+		start.RequireApproval = requireApproval
+		if requireApproval {
+			start.ApprovalTimeoutSec = timeoutSec
+			start.RequesterName = models.CleanRemoteDisplayName(opts.RequesterName)
+		}
+		start.ChatTechName = models.CleanRemoteDisplayName(opts.ChatTechName)
+		start.ChatCompanyName = models.CleanRemoteDisplayName(opts.ChatCompanyName)
+		if opts.ChatLogoSHA256 != "" {
+			start.ChatLogoSHA256 = opts.ChatLogoSHA256
+			if cachedLogoSHA != opts.ChatLogoSHA256 {
+				start.ChatLogoPNG = opts.ChatLogoPNG
+			}
+		}
 	}
 	if useE2E {
-		start.ViewerKey = viewerKey
+		start.ViewerKey = opts.ViewerKey
 	}
 	data, _ := json.Marshal(start)
 	frame, _ := json.Marshal(protocol.Envelope{Type: protocol.MsgRemoteStart, Data: data})
@@ -334,7 +420,7 @@ func (p *nativeProvider) Name() string { return "native" }
 // StartSession brokers a relayed remote-desktop session (media sidecar).
 func (p *nativeProvider) StartSession(ctx context.Context, agent *models.Agent, createdBy string, opts StartOptions) (*models.RemoteSession, error) {
 	allowFiles := opts.AllowFiles
-	return p.m.brokerRelay(ctx, agent, createdBy, "native", protocol.RemoteKindDesktop, &allowFiles, opts.NoChat, opts.GuestMode, opts.ViewerKey)
+	return p.m.brokerRelay(ctx, agent, createdBy, "native", protocol.RemoteKindDesktop, &allowFiles, opts)
 }
 
 // ---------- files (file transfer only — no screen capture) ----------
@@ -350,7 +436,7 @@ func (p *filesProvider) Name() string { return "files" }
 // browser in-band via the Files button, which stays the native provider.)
 func (p *filesProvider) StartSession(ctx context.Context, agent *models.Agent, createdBy string, opts StartOptions) (*models.RemoteSession, error) {
 	allowFiles := true
-	return p.m.brokerRelay(ctx, agent, createdBy, "files", protocol.RemoteKindFiles, &allowFiles, false, "", opts.ViewerKey)
+	return p.m.brokerRelay(ctx, agent, createdBy, "files", protocol.RemoteKindFiles, &allowFiles, StartOptions{ViewerKey: opts.ViewerKey})
 }
 
 // ---------- terminal (elevated shell over the relay) ----------
@@ -364,7 +450,7 @@ func (p *terminalProvider) Name() string { return "terminal" }
 // agent's privileges — and the agent runs as a system service (root on
 // Linux/macOS, SYSTEM on Windows), so the terminal session is elevated.
 func (p *terminalProvider) StartSession(ctx context.Context, agent *models.Agent, createdBy string, opts StartOptions) (*models.RemoteSession, error) {
-	return p.m.brokerRelay(ctx, agent, createdBy, "terminal", protocol.RemoteKindTerminal, nil, false, "", opts.ViewerKey)
+	return p.m.brokerRelay(ctx, agent, createdBy, "terminal", protocol.RemoteKindTerminal, nil, StartOptions{ViewerKey: opts.ViewerKey})
 }
 
 // ---------- meshcentral ----------

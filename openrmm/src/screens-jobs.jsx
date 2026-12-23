@@ -211,7 +211,7 @@ function JobCard({ job, device, defaultOpen, focused }) {
   };
 
   return (
-    <Card ref={ref} className={cx('overflow-hidden transition-all', isAwaiting && 'border-warn/30', focused && 'ring-2 ring-brand/40')}>
+    <Card ref={ref} className={cx('overflow-hidden transition-all', isAwaiting && !focused && 'border-warn/30', focused && 'border-transparent ring-2 ring-run/70')}>
       <div className="flex items-start gap-3 p-4">
         <div className={cx('h-9 w-9 rounded-xl flex items-center justify-center shrink-0 border', ai ? 'bg-brandsoft border-brand/30 text-brandhi' : 'bg-raised border-line text-muted')}>
           <Icon name={ai ? 'sparkle' : 'terminal'} size={17} />

@@ -237,15 +237,42 @@ func classifyDnf(typ string) string {
 	}
 }
 
-func scanDarwinPatches(ctx context.Context) ([]protocol.PatchItem, error) {
-	out, err := exec.CommandContext(ctx, "softwareupdate", "-l").CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("macOS softwareupdate scan: %w", err)
-	}
-	return parseSoftwareUpdateList(string(out)), nil
+// softwareUpdate runs macOS's softwareupdate and returns what it printed. It is
+// a variable so the tests can stand in for it.
+var softwareUpdate = func(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "/usr/sbin/softwareupdate", args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	cmd.WaitDelay = 2 * time.Second
+	return cmd.CombinedOutput()
 }
 
-func parseSoftwareUpdateList(out string) []protocol.PatchItem {
+func scanDarwinPatches(ctx context.Context) ([]protocol.PatchItem, error) {
+	items, _, err := listDarwinUpdates(ctx)
+	return items, err
+}
+
+type darwinAction int
+
+const (
+	darwinNone darwinAction = iota
+	darwinRestart
+	darwinShutdown
+)
+
+func listDarwinUpdates(ctx context.Context) ([]protocol.PatchItem, map[string]darwinAction, error) {
+	out, err := softwareUpdate(ctx, "-l")
+	if err != nil {
+		return nil, nil, fmt.Errorf("macOS softwareupdate scan: %w", err)
+	}
+	items, actions := parseSoftwareUpdateList(string(out))
+	return items, actions, nil
+}
+
+// Match the Action field only. An update title can also mention a restart.
+var darwinActionField = regexp.MustCompile(`(?i)(?:^|,)\s*Action:\s*(restart|shut down)\s*(?:,|$)`)
+
+func parseSoftwareUpdateList(out string) ([]protocol.PatchItem, map[string]darwinAction) {
+	actions := make(map[string]darwinAction)
 	var items []protocol.PatchItem
 	lines := strings.Split(out, "\n")
 	for i, line := range lines {
@@ -254,21 +281,27 @@ func parseSoftwareUpdateList(out string) []protocol.PatchItem {
 			continue
 		}
 		label := strings.TrimSpace(strings.TrimPrefix(l, "* Label:"))
-		title, version, reboot := label, "", false
+		title, version, action := label, "", darwinNone
 		if i+1 < len(lines) {
 			det := lines[i+1]
 			title, version = protocol.SoftwareUpdateTitle(det)
-			reboot = strings.Contains(strings.ToLower(det), "restart")
+			if m := darwinActionField.FindStringSubmatch(det); m != nil {
+				action = darwinRestart
+				if strings.EqualFold(m[1], "shut down") {
+					action = darwinShutdown
+				}
+			}
 		}
 		class := protocol.PatchOther
 		if strings.Contains(strings.ToLower(title), "security") {
 			class = protocol.PatchSecurity
 		}
+		actions[label] = max(actions[label], action)
 		items = append(items, protocol.PatchItem{
-			Identifier: label, Title: title, Classification: class, RebootRequired: reboot, Version: version,
+			Identifier: label, Title: title, Classification: class, RebootRequired: action == darwinRestart, Version: version,
 		})
 	}
-	return items
+	return items, actions
 }
 
 // ---------- install ----------
@@ -347,11 +380,12 @@ func splitPatchIdentifiers(goos string, identifiers []string) ([]string, []proto
 }
 
 // uniformResult marks every requested identifier success/failure (used by the
-// package managers, which report a single overall exit code).
+// package managers, which report a single overall exit code). A failed install
+// never asks for a restart.
 func uniformResult(ids []string, ok bool, reboot bool, errMsg string) ([]protocol.PatchResultItem, bool) {
 	var res []protocol.PatchResultItem
 	for _, id := range ids {
-		item := protocol.PatchResultItem{Identifier: id, Success: ok, RebootRequired: reboot}
+		item := protocol.PatchResultItem{Identifier: id, Success: ok, RebootRequired: ok && reboot}
 		if !ok {
 			item.Error = errMsg
 		}
@@ -441,15 +475,76 @@ func installLinuxPatches(ctx context.Context, ids []string) ([]protocol.PatchRes
 	return uniformResult(ids, false, false, "no supported package manager")
 }
 
-func installDarwinPatches(ctx context.Context, ids []string) ([]protocol.PatchResultItem, bool) {
-	args := []string{"-i"}
-	if len(ids) == 0 {
-		args = append(args, "-a")
-	} else {
-		args = append(args, ids...)
+// darwinListTimeout bounds the list read before an install, so that a stuck
+// softwareupdate does not use up the time the install has.
+const darwinListTimeout = 5 * time.Minute
+
+// The installer can announce an action even if the list omitted the label.
+func darwinInstallAction(out []byte) darwinAction {
+	msg := strings.ToLower(string(out))
+	switch {
+	case strings.Contains(msg, "your computer must shut down"), strings.Contains(msg, "please call halt(8)"):
+		return darwinShutdown
+	case strings.Contains(msg, "requires that you restart your computer"), strings.Contains(msg, "please restart immediately"):
+		return darwinRestart
+	default:
+		return darwinNone
 	}
-	out, err := exec.CommandContext(ctx, "softwareupdate", args...).CombinedOutput()
-	return uniformResult(ids, err == nil, true, errOut(err, out))
+}
+
+// Install only approved labels. softwareupdate reports a single exit status
+// for the entire invocation, so keep each result independent. Known ordinary
+// updates run first, before any that may stop at an Apple silicon prompt.
+func installDarwinPatches(ctx context.Context, ids []string) ([]protocol.PatchResultItem, bool) {
+	if len(ids) == 0 {
+		return nil, false
+	}
+	listCtx, cancel := context.WithTimeout(ctx, darwinListTimeout)
+	_, actions, listErr := listDarwinUpdates(listCtx)
+	cancel()
+	if listErr != nil {
+		log.Printf("patch install: %v; assuming the updates need a restart", listErr)
+	}
+	var ordinary, deferred []string
+	for _, id := range ids {
+		if action, listed := actions[id]; listed && action == darwinNone {
+			ordinary = append(ordinary, id)
+		} else {
+			deferred = append(deferred, id)
+		}
+	}
+	var results []protocol.PatchResultItem
+	var reboot, manualShutdown bool
+	for _, id := range append(ordinary, deferred...) {
+		item := protocol.PatchResultItem{Identifier: id}
+		switch {
+		case ctx.Err() != nil:
+			item.Error = ctx.Err().Error()
+		case actions[id] == darwinShutdown:
+			// The agent can restart a Mac but cannot finish a shutdown update.
+			item.Error = "Manual update required: install this update on the Mac and shut down when prompted."
+		default:
+			out, err := softwareUpdate(ctx, "-i", id)
+			action := darwinInstallAction(out)
+			switch {
+			case err != nil:
+				item.Error = errOut(err, out)
+			case action == darwinShutdown:
+				// Staged successfully, but a reboot cannot complete it. Keep it
+				// visible as incomplete until the operator shuts down and rescans.
+				manualShutdown = true
+				item.Error = "Manual shutdown required: shut down the Mac to finish this update, then scan again."
+			default:
+				item.Success = true
+				item.RebootRequired = listErr != nil || actions[id] == darwinRestart || action == darwinRestart
+				reboot = reboot || item.RebootRequired
+			}
+		}
+		results = append(results, item)
+	}
+	// A restart for another label in this dispatch cannot substitute for a
+	// pending manual shutdown.
+	return results, reboot && !manualShutdown
 }
 
 func errOut(err error, out []byte) string {

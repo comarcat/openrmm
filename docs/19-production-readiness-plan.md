@@ -101,6 +101,7 @@ Monitoring history is pruned daily, with 90-day defaults. Override
 `RMM_ALERT_RETENTION_DAYS`, `RMM_CHECK_RESULT_RETENTION_DAYS`, and
 `RMM_NOTIFICATION_RETENTION_DAYS` when contractual retention differs. The purge
 never age-deletes active alerts, pending check executions, or queued mail.
+Device history lasts 365 days (`RMM_DEVICE_HISTORY_RETENTION_DAYS`).
 - **Acceptance:** a scraper collects `/metrics`; orchestrator gates routing on
   `/readyz`; backup failures alert.
 

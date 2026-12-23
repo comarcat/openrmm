@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Agent status values.
@@ -60,6 +61,110 @@ const MinAgentVersionScriptVars = "0.11.0"
 // Older agents reject any RMM_* name outside the original six device built-ins,
 // so the server withholds check built-ins from agents below this version.
 const MinAgentVersionCheckVars = "0.14.0"
+
+// MinAgentVersionRemoteApproval is the first agent that enforces end-user
+// remote access approval fail-closed (checking live interactive user presence,
+// verifying the sidecar version, and reporting tamper-proof consent outcomes).
+const MinAgentVersionRemoteApproval = "0.15.0"
+
+// DefaultRemoteApprovalTimeoutSec is how long a remote access approval prompt
+// waits for the end user before automatically denying the session (10 minutes).
+const DefaultRemoteApprovalTimeoutSec = 600
+
+// Remote consent outcomes reported by the endpoint agent over /ws/agent.
+const (
+	RemoteConsentApproved    = "approved"
+	RemoteConsentDenied      = "denied"
+	RemoteConsentTimeout     = "timeout"
+	RemoteConsentNoUser      = "no_user"
+	RemoteConsentUnsupported = "unsupported"
+)
+
+// RemoteCloseEndedByUser is the WebSocket code an endpoint closes the relay
+// with when the person at the device ends an approval-gated session. It travels
+// outside the end-to-end encryption, so the server can audit it and tell the
+// viewer.
+const RemoteCloseEndedByUser = 4414
+
+// ValidRemoteConsentDecision reports whether decision is a known consent outcome.
+func ValidRemoteConsentDecision(decision string) bool {
+	switch decision {
+	case RemoteConsentApproved, RemoteConsentDenied, RemoteConsentTimeout, RemoteConsentNoUser, RemoteConsentUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// CleanRemoteDisplayName normalizes a technician or requester name for display
+// in native endpoint prompts and chat windows: valid UTF-8, single line, no
+// control/formatting/line-separator characters, trimmed, and bounded to 60 runes.
+func CleanRemoteDisplayName(s string) string {
+	s = strings.ToValidUTF8(s, "")
+	var b strings.Builder
+	lastSpace := false
+	n := 0
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			continue
+		}
+		if r == ' ' || r == '\u00a0' {
+			if lastSpace || n == 0 {
+				continue
+			}
+			lastSpace = true
+			b.WriteByte(' ')
+			n++
+		} else {
+			lastSpace = false
+			b.WriteRune(r)
+			n++
+		}
+		if n >= 60 {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// CleanRemoteText normalizes operator-facing single-line text such as AI/MCP
+// proposal reasons: valid UTF-8, strips control, Unicode formatting/bidi (Cf),
+// and line/paragraph separators (Zl, Zp), collapses whitespace to single ASCII
+// spaces, trims, and optionally bounds to maxRunes (when maxRunes > 0).
+func CleanRemoteText(s string, maxRunes int) string {
+	s = strings.ToValidUTF8(s, "")
+	var b strings.Builder
+	lastSpace := false
+	n := 0
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			if r == '\n' || r == '\r' || r == '\t' {
+				if !lastSpace && n > 0 {
+					lastSpace = true
+					b.WriteByte(' ')
+					n++
+				}
+			}
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if lastSpace || n == 0 {
+				continue
+			}
+			lastSpace = true
+			b.WriteByte(' ')
+			n++
+		} else {
+			lastSpace = false
+			b.WriteRune(r)
+			n++
+		}
+		if maxRunes > 0 && n >= maxRunes {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
 
 // Supported script shells.
 const (
@@ -220,6 +325,14 @@ type Agent struct {
 	// that remembered the previous key can show who approved the new one.
 	DeviceKeyChangedAt *time.Time `json:"device_key_changed_at,omitempty"`
 	DeviceKeyChangedBy string     `json:"device_key_changed_by,omitempty"`
+	// RemoteApprovalRequired is this device's explicit remote-access approval
+	// override (nil = inherit from department -> site -> client -> false).
+	RemoteApprovalRequired *bool `json:"remote_approval_required"`
+	// EffectiveRemoteApproval is the resolved policy currently in effect.
+	EffectiveRemoteApproval bool `json:"effective_remote_approval"`
+	// RemoteApprovalSource identifies which hierarchy level decided
+	// EffectiveRemoteApproval: "agent", "group", "site", "client", or "default".
+	RemoteApprovalSource string `json:"remote_approval_source,omitempty"`
 }
 
 // Device identity key issues (Agent.DeviceKeyIssue).
@@ -415,6 +528,11 @@ type RemoteSession struct {
 	// DevicePublicKey carries the agent's pinned P-256 key when brokered.
 	E2E             bool   `json:"e2e"`
 	DevicePublicKey string `json:"device_public_key,omitempty"`
+	// RequireApproval reports whether the endpoint must obtain end-user
+	// approval before starting screen capture or input injection.
+	RequireApproval bool `json:"require_approval,omitempty"`
+	// ConsentDecision records the one-shot endpoint consent outcome once decided.
+	ConsentDecision string `json:"consent_decision,omitempty"`
 	// MatchedBy says how an external provider finds the device: "node" (a
 	// linked id) or "hostname" (a name another computer could share). It is
 	// recorded in the remote.start audit entry and not stored with the session.
@@ -442,9 +560,10 @@ type AuditEntry struct {
 
 // ChatSession groups a conversation with the AI.
 type ChatSession struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        string     `json:"id"`
+	Title     string     `json:"title"`
+	PinnedAt  *time.Time `json:"pinned_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 // ChatMessage is one message in a chat session. tool_calls / tool_call_id mirror

@@ -44,7 +44,7 @@ import (
 // release whose capabilities this source actually has: the server gates features
 // on this string, so an agent that under-reports is refused work it can do, and
 // one that over-reports is handed work it cannot.
-var agentVersion = "0.14.2"
+var agentVersion = "0.15.0"
 
 type state struct {
 	AgentID               string `json:"agent_id"`
@@ -398,6 +398,7 @@ func (a *agent) handshake(conn *websocket.Conn) error {
 		Version:         agentVersion,
 		DevicePublicKey: pubKey,
 		DeviceKeyStatus: keyStatus,
+		ChatLogoSHA256:  a.cachedChatLogoSHA(),
 	}
 	if st.AgentID != "" && st.AgentToken != "" {
 		reg.AgentID = st.AgentID
@@ -902,7 +903,8 @@ func (a *agent) telemetryLoop(done <-chan struct{}) {
 			return
 		case <-hb.C:
 			user := loggedInUser()
-			a.queue(protocol.MsgHeartbeat, protocol.HeartbeatMsg{LoggedInUser: &user, Reboot: collectRebootStatus()})
+			logoSHA := a.cachedChatLogoSHA()
+			a.queue(protocol.MsgHeartbeat, protocol.HeartbeatMsg{LoggedInUser: &user, Reboot: collectRebootStatus(), ChatLogoSHA256: &logoSHA})
 			a.flushOutbox() // retry any results still waiting for an ack
 			a.flushCredentialRotationCancellation()
 		case <-inv.C:

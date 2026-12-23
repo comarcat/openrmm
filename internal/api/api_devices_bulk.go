@@ -148,6 +148,22 @@ func (s *Server) validateMove(r *http.Request, rawIDs []string, siteID string, g
 			return nil, nil, err
 		}
 	}
+	if uid := s.scopeUserID(r); uid != "" {
+		escapes, err := s.store.WouldEscapeAncestorApprovalOnMove(r.Context(), uid, ids, &siteID, groupID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if escapes {
+			return nil, nil, bulkErr(http.StatusForbidden, "%s", store.ErrAncestorApprovalRequired.Error())
+		}
+	}
+	lowered, err := s.store.AgentsLosingRemoteApprovalOnMove(r.Context(), ids, &siteID, groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.checkApprovalLowering(r, lowered, "moving devices out of an approval-required scope"); err != nil {
+		return nil, nil, err
+	}
 	return ids, hosts, nil
 }
 
@@ -157,8 +173,12 @@ func (s *Server) moveDevices(r *http.Request, rawIDs []string, siteID string, gr
 	if err != nil {
 		return 0, err
 	}
-	if err := s.store.MoveAgents(r.Context(), ids, siteID, groupID); err != nil {
+	if err := s.store.MoveAgentsChecked(r.Context(), ids, siteID, groupID, s.scopeUserID(r), hasPermission(r, models.PermDevicesRemoteApproval)); err != nil {
 		switch {
+		case errors.Is(err, store.ErrApprovalPermissionRequired):
+			return 0, bulkErr(http.StatusForbidden, "moving devices out of an approval-required scope requires %s", models.PermDevicesRemoteApproval)
+		case errors.Is(err, store.ErrAncestorApprovalRequired):
+			return 0, bulkErr(http.StatusForbidden, "%s", store.ErrAncestorApprovalRequired.Error())
 		case errors.Is(err, store.ErrNotFound):
 			return 0, bulkErr(http.StatusNotFound, "a device or the department no longer exists; nothing was moved")
 		case errors.Is(err, store.ErrConflict):

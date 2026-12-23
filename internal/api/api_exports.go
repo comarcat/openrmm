@@ -43,7 +43,8 @@ func (s *Server) exportCSV(w http.ResponseWriter, r *http.Request) {
 
 	// The link belongs to the person who asked for it. Without this, a link
 	// pasted into a shared channel would work for anyone with any account.
-	if claims.User != "" && claims.User != actorOf(r) {
+	// The tools mint it with the proposal actor, which tells API tokens apart.
+	if claims.User != "" && claims.User != proposalActorOf(r) {
 		writeErr(w, http.StatusForbidden, "this export link belongs to another account")
 		return
 	}

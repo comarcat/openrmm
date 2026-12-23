@@ -223,7 +223,11 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
 	if g, err := s.store.GetGroup(r.Context(), id); err == nil && g != nil {
 		label = g.Name
 	}
-	if err := s.store.DeleteGroup(r.Context(), id); err != nil {
+	if err := s.store.DeleteGroupChecked(r.Context(), id, hasPermission(r, models.PermDevicesRemoteApproval)); err != nil {
+		if errors.Is(err, store.ErrApprovalPermissionRequired) {
+			writeErr(w, http.StatusForbidden, "deleting a department that disables required remote access approval requires "+models.PermDevicesRemoteApproval)
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -268,14 +272,32 @@ func (s *Server) setDeviceGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.store.SetAgentGroup(r.Context(), agentID, in.GroupID); err != nil {
-		if errors.Is(err, store.ErrConflict) {
+	hostname := ""
+	if ag, err := s.store.GetAgent(r.Context(), agentID); err == nil && ag != nil {
+		hostname = ag.Hostname
+	}
+	if err := s.store.SetAgentGroupChecked(r.Context(), agentID, in.GroupID, s.scopeUserID(r), hasPermission(r, models.PermDevicesRemoteApproval)); err != nil {
+		switch {
+		case errors.Is(err, store.ErrApprovalPermissionRequired):
+			writeErr(w, http.StatusForbidden, "changing a device's department in a way that disables required remote access approval requires "+models.PermDevicesRemoteApproval)
+		case errors.Is(err, store.ErrAncestorApprovalRequired):
+			writeErr(w, http.StatusForbidden, store.ErrAncestorApprovalRequired.Error())
+		case errors.Is(err, store.ErrConflict):
 			writeErr(w, http.StatusConflict, "the department and device no longer belong to the same site")
-			return
+		case errors.Is(err, store.ErrNotFound):
+			writeErr(w, http.StatusNotFound, "device or department not found")
+		default:
+			writeErr(w, http.StatusInternalServerError, err.Error())
 		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	detail := map[string]any{"hostname": hostname}
+	if in.GroupID != nil && *in.GroupID != "" {
+		detail["group_id"] = *in.GroupID
+	} else {
+		detail["group_id"] = ""
+	}
+	s.auditConfig(r, "device.move", agentID, detail)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

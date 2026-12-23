@@ -4,12 +4,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"log"
 	"os"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -434,21 +436,27 @@ type wsMsg struct {
 // A single writer goroutine serializes all sends (gorilla forbids concurrent
 // writes).
 type session struct {
-	conn       e2e.WSConn
-	out        chan wsMsg
-	done       chan struct{}
-	inputCh    chan []byte // input events handed to the desktop worker
-	chat       *chatWindow
-	mu         sync.Mutex
-	uploads    map[uint8]*os.File // active viewer->agent uploads, by transfer id
-	uacOff     bool               // true while we've moved UAC prompts off the secure desktop
-	kfReq      atomic.Bool        // a viewer asked for a full keyframe (e.g. on reconnect)
-	lockWanted atomic.Bool        // a viewer asked to block the host's physical input
-	monitor    atomic.Int32       // 0 = whole virtual desktop, 1..N = one display
-	monReq     atomic.Bool        // the selection changed; rebuild the capturer
-	clipMirror *clipboardMirror   // what has already crossed, so nothing bounces back
-	allowFiles bool
-	clipboard  bool
+	conn          e2e.WSConn
+	out           chan wsMsg
+	done          chan struct{}
+	inputCh       chan []byte // input events handed to the desktop worker
+	chat          *chatWindow
+	mu            sync.Mutex
+	uploads       map[uint8]*os.File // active viewer->agent uploads, by transfer id
+	uacMu         sync.Mutex
+	uacOff        bool               // true while we've moved UAC prompts off the secure desktop
+	uacClosed     bool               // true once runMedia is tearing down; blocks late setUAC(true)
+	kfReq         atomic.Bool        // a viewer asked for a full keyframe (e.g. on reconnect)
+	lockWanted    atomic.Bool        // a viewer asked to block the host's physical input
+	monitor       atomic.Int32       // 0 = whole virtual desktop, 1..N = one display
+	monReq        atomic.Bool        // the selection changed; rebuild the capturer
+	clipMirror    *clipboardMirror   // what has already crossed, so nothing bounces back
+	approvalGuard *approvalLockGuard // suppresses input while any approval prompt is open
+	allowFiles    bool
+	clipboard     bool
+	// requireApproval: the user approved this session, so the technician may
+	// not lock their input.
+	requireApproval bool
 }
 
 func (s *session) send(mt int, data []byte) {
@@ -463,11 +471,51 @@ func (s *session) sendJSON(v any) {
 	s.send(websocket.TextMessage, b)
 }
 
+func (s *session) writeMessages(errc chan<- error) {
+	for {
+		select {
+		case <-s.done:
+			return
+		case m := <-s.out:
+			if err := s.conn.WriteMessage(m.mt, m.data); err != nil {
+				errc <- err
+				return
+			}
+		}
+	}
+}
+
+func (s *session) readMessages(errc chan<- error) {
+	for {
+		mt, data, err := s.conn.ReadMessage()
+		if err != nil {
+			errc <- err
+			return
+		}
+		select {
+		case <-s.done:
+			return
+		default:
+		}
+		s.onMessage(mt, data)
+	}
+}
+
+func (s *session) openChat(opts sessionOptions) {
+	if opts.chat {
+		title := chatWindowTitle(opts.chatTechName, opts.chatCompanyName, opts.chatLogoImg != nil)
+		s.chat = newChatWindowWithBranding(title, opts.chatTechName, opts.chatCompanyName, opts.chatLogoImg, func(text string) {
+			s.sendJSON(map[string]any{"t": "chat", "from": "user", "text": text})
+		})
+	}
+}
+
 func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 	allowFiles := opts.allowFiles
 	s := &session{conn: conn, out: make(chan wsMsg, 32), done: make(chan struct{}),
 		inputCh: make(chan []byte, 256), uploads: map[uint8]*os.File{}, allowFiles: allowFiles,
-		clipboard: opts.clipboard, clipMirror: &clipboardMirror{}}
+		clipboard: opts.clipboard, clipMirror: &clipboardMirror{},
+		approvalGuard: newApprovalLockGuard(opts.approvalLockDir), requireApproval: opts.requireApproval}
 	defer close(s.done)
 	// Mirror the endpoint's clipboard for as long as the session lasts, so a
 	// copy on the remote screen can be pasted on the technician's machine.
@@ -476,40 +524,32 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			s.sendJSON(map[string]any{"t": "clip", "text": text})
 		}, s.done)
 	}
-	if opts.chat {
-		s.chat = newChatWindow("OpenRMM — Chat with technician", func(text string) {
-			s.sendJSON(map[string]any{"t": "chat", "from": "user", "text": text})
-		})
+	errc := make(chan error, 3)
+	if opts.requireApproval {
+		go watchApprover(conn, approverScreen, approverOnScreen, approverCheckInterval, errc, s.done)
 	}
+	var banner *sessionBanner
+	if opts.banner {
+		banner = openSessionBanner(endSessionFunc(conn, errc))
+	}
+	s.openChat(opts)
 	defer func() {
+		if banner != nil {
+			banner.close()
+		}
 		if s.chat != nil {
 			s.chat.close()
 		}
-		if s.uacOff {
-			s.setUAC(false) // restore the secure desktop on disconnect
-		}
+		s.closeUAC() // restore the secure desktop and block late UAC toggles
 	}()
 
-	errc := make(chan error, 3)
 	// single writer
-	go func() {
-		for {
-			select {
-			case <-s.done:
-				return
-			case m := <-s.out:
-				if err := conn.WriteMessage(m.mt, m.data); err != nil {
-					errc <- err
-					return
-				}
-			}
-		}
-	}()
+	go s.writeMessages(errc)
 	// Announce optional capabilities as well as the version. Ctrl+Alt+Delete is
 	// a Windows Secure Attention Sequence, not an injectable keyboard chord, so
 	// the viewer only enables its button when SendSAS and the local policy allow it.
-	hello := map[string]any{"t": "hello", "v": remoteVersion, "allow_files": allowFiles, "chat": s.chat != nil && s.chat.hwnd != 0, "guest_chat": true, "user": sessionAccount()}
-	if err := secureAttentionAvailable(); err != nil {
+	hello := map[string]any{"t": "hello", "v": remoteVersion, "allow_files": allowFiles, "chat": s.chat != nil, "guest_chat": true, "user": sessionAccount()}
+	if err := s.secureAttention(); err != nil {
 		// Announced once per session and never revised, so when the button comes
 		// up greyed this line is the only record of why.
 		log.Printf("cad: secure attention unavailable: %v", err)
@@ -524,16 +564,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 	// toggle can still turn it back off mid-session.
 	go s.setUAC(true)
 	// reader / dispatcher
-	go func() {
-		for {
-			mt, data, err := conn.ReadMessage()
-			if err != nil {
-				errc <- err
-				return
-			}
-			s.onMessage(mt, data)
-		}
-	}()
+	go s.readMessages(errc)
 	// Input lock follows the active input desktop on its own thread (idle until a
 	// viewer enables it); released automatically when the session ends.
 	go s.inputLockWorker()
@@ -547,6 +578,18 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 
 const genericAll = 0x10000000
 
+// errSecureAttentionRefused: the technician would see nothing of the security
+// screen in an approved session, and it would cover the person's own.
+var errSecureAttentionRefused = errors.New("Ctrl+Alt+Delete is not available when the user approved the session")
+
+// secureAttention reports why the viewer's Ctrl+Alt+Delete button is off.
+func (s *session) secureAttention() error {
+	if s.requireApproval {
+		return errSecureAttentionRefused
+	}
+	return secureAttentionAvailable()
+}
+
 // desktopWorker streams frames and injects input, re-attaching its thread to
 // whichever desktop is currently receiving input.
 func (s *session) desktopWorker() {
@@ -555,6 +598,7 @@ func (s *session) desktopWorker() {
 	var cap *capturer
 	var curDesk uintptr
 	var curName string
+	var offLimits bool // an approved session is not shown, or typed into, this desktop
 	enc := newVideoEncoder(jpegQuality())
 	pace := newPacer()
 	defer func() {
@@ -574,6 +618,16 @@ func (s *session) desktopWorker() {
 			return
 		}
 		name := desktopName(h)
+		offLimits = s.requireApproval && !strings.EqualFold(name, "Default")
+		if offLimits {
+			procCloseDesktop.Call(h)
+			if cap != nil {
+				cap.close()
+				cap = nil
+			}
+			curName = ""
+			return
+		}
 		if !force && name != "" && name == curName && cap != nil {
 			procCloseDesktop.Call(h)
 			return
@@ -607,7 +661,9 @@ func (s *session) desktopWorker() {
 		case data := <-s.inputCh:
 			pace.markActivity()
 			ensure(false)
-			handleInput(data, cap)
+			if !offLimits {
+				handleInput(data, cap)
+			}
 		case <-ticker.C:
 			// Backpressure: skip the tick before capture/encode when the writer
 			// hasn't drained the queue — the tile diff folds the change into the
@@ -685,6 +741,9 @@ func (s *session) onMessage(mt int, data []byte) {
 	}
 	switch e.T {
 	case "m", "b", "w", "k":
+		if s.approvalGuard.pending() {
+			return
+		}
 		// hand to the desktop worker so injection runs on the active desktop;
 		// drop if backed up (mouse-move spam) rather than block the reader.
 		select {
@@ -695,12 +754,25 @@ func (s *session) onMessage(mt int, data []byte) {
 		// Viewer (re)connected or its canvas was reset — force a full frame.
 		s.kfReq.Store(true)
 	case "chat":
-		if s.chat != nil {
+		if s.chat != nil && (e.From == "tech" || e.From == "guest") && e.Text != "" {
 			s.chat.append(chatLine(e.From, e.Name, e.Text))
+		}
+	case "guest_joined":
+		if s.chat != nil {
+			s.chat.append(guestJoinedNotice(e.Name))
 		}
 	case "uac":
 		go s.setUAC(e.Enable)
 	case "lockinput":
+		// Releasing always works: the person needs their input to answer.
+		if e.Enable && s.approvalGuard.pending() {
+			return
+		}
+		if e.Enable && s.requireApproval {
+			log.Printf("inputlock: %v", errInputLockRefused)
+			s.sendJSON(map[string]any{"t": "inputlocked", "enabled": false, "err": errInputLockRefused.Error()})
+			return
+		}
 		go s.setInputLock(e.Enable)
 	case "mon":
 		// Clamp here: the desktop worker falls back to the whole desktop for an
@@ -721,11 +793,18 @@ func (s *session) onMessage(mt int, data []byte) {
 			s.clipMirror.remember(cm.Text)
 			if err := setClipboard(cm.Text); err != nil {
 				log.Printf("rmm-remote: clipboard: %v", err)
-			} else if cm.Paste {
+			} else if cm.Paste && !s.approvalGuard.pending() {
 				pasteShortcut()
 			}
 		}
 	case "cad":
+		if s.approvalGuard.pending() {
+			return
+		}
+		if s.requireApproval {
+			s.sendJSON(map[string]any{"t": "cad", "ok": false, "err": errSecureAttentionRefused.Error()})
+			return
+		}
 		// The named-pipe round-trip can wait on the broker; don't stall input.
 		go func() {
 			if err := sendSecureAttention(); err != nil {

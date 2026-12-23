@@ -93,3 +93,56 @@ func TestCloseSessionBeforeThePeersArrive(t *testing.T) {
 		t.Fatalf("an unrelated session was refused: %v", err)
 	}
 }
+
+// The person at the device ends the session while the technician is moving the
+// mouse. The viewer must always learn why: without the reason the console
+// reconnects and asks the user for access again.
+func TestEndedByUserReachesABusyViewer(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		r := NewRelay()
+		up := websocket.Upgrader{}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			conn, err := up.Upgrade(w, req, nil)
+			if err != nil {
+				return
+			}
+			_ = r.Join("session-1", "agent-1", req.URL.Query().Get("role"), conn)
+		}))
+		base := "ws" + strings.TrimPrefix(srv.URL, "http")
+		agent, _, err := websocket.DefaultDialer.Dial(base+"?role=agent", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		viewer, _, err := websocket.DefaultDialer.Dial(base+"?role=viewer", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for viewer.WriteMessage(websocket.TextMessage, []byte(`{"t":"m","x":0.5,"y":0.5}`)) == nil {
+			}
+		}()
+		// The first frame through says the pair is up.
+		_ = agent.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, _, err := agent.ReadMessage(); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for {
+				if _, _, err := agent.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+		_ = agent.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(CloseEndedByUser, "ended_by_user"), time.Now().Add(time.Second))
+
+		_ = viewer.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, _, err = viewer.ReadMessage()
+		if !websocket.IsCloseError(err, CloseEndedByUser) {
+			t.Fatalf("round %d: the viewer got %v, want close code %d", i, err, CloseEndedByUser)
+		}
+		agent.Close()
+		viewer.Close()
+		srv.Close()
+	}
+}

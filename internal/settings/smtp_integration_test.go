@@ -190,3 +190,37 @@ func TestSaveSMTPRejectsUnknownProfileIntegration(t *testing.T) {
 		t.Fatal("an unknown profile should be rejected")
 	}
 }
+
+// The company name the endpoint's remote windows show next to the logo: cleaned
+// like a display name, kept by a save that omits it, cleared by an empty one.
+func TestSaveRemoteCompanyNameIntegration(t *testing.T) {
+	ctx, st, cfg := smtpStore(t)
+	if err := st.UpsertAppSetting(ctx, KeyRemoteCompanyName, "", false); err != nil {
+		t.Fatal(err)
+	}
+	name := func(v string) *string { return &v }
+	current, err := Effective(ctx, st, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A save writes the MeshCentral URL as given: keep whatever is there.
+	var in SaveRequest
+	in.Remote.MeshCentralURL = current.MeshCentralURL
+	in.Remote.CompanyName = name("  Contoso\u200b IT\nSupport  ")
+	got, err := Save(ctx, st, cfg, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RemoteCompanyName != "Contoso ITSupport" {
+		t.Fatalf("saved name = %q", got.RemoteCompanyName)
+	}
+	keep := SaveRequest{}
+	keep.Remote.MeshCentralURL = current.MeshCentralURL
+	if got, err = Save(ctx, st, cfg, keep); err != nil || got.RemoteCompanyName != "Contoso ITSupport" {
+		t.Fatalf("a save without the name changed it to %q (%v)", got.RemoteCompanyName, err)
+	}
+	in.Remote.CompanyName = name("")
+	if got, err = Save(ctx, st, cfg, in); err != nil || got.RemoteCompanyName != "" {
+		t.Fatalf("an empty name left %q (%v)", got.RemoteCompanyName, err)
+	}
+}

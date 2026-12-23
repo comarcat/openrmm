@@ -8,7 +8,7 @@ const source = await readFile(new URL('../src/screens-rmm2.jsx', import.meta.url
 const code = source.slice(source.indexOf('function ConfigItem('), source.indexOf('// SMTPPanel configures'));
 const config = {
   ai: { provider: 'openai-compatible', base_url: 'https://ai.example.invalid/v1', model: 'test', configured: true, api_key_set: true },
-  remote: { default: 'native', providers: ['native', 'meshcentral', 'rustdesk'], meshcentral_enabled: true, meshcentral_url: 'https://mesh.example.invalid', meshcentral_user: 'shared-admin', meshcentral_token_set: true, meshcentral_shared_account: true, meshcentral_match_hostname: false, rustdesk_enabled: false, guest_access: false },
+  remote: { default: 'native', providers: ['native', 'meshcentral', 'rustdesk'], meshcentral_enabled: true, meshcentral_url: 'https://mesh.example.invalid', meshcentral_user: 'shared-admin', meshcentral_token_set: true, meshcentral_shared_account: true, meshcentral_match_hostname: false, rustdesk_enabled: false, guest_access: false, show_technician_name: false, company_name: 'Acme IT' },
   jobs: { allow_unapproved: false }, server: { version: 'test', base_url: 'https://agents.example.invalid' },
 };
 
@@ -43,7 +43,7 @@ function harness(canManage = true, failSave = false) {
       return currentConfig;
     } },
     t: (key) => key, cx: (...v) => v.filter(Boolean).join(' '),
-    ...Object.fromEntries(['Card', 'Field', 'Select', 'Input', 'Button', 'Icon', 'StatusPill', 'Skeleton'].map((k) => [k, k])),
+    ...Object.fromEntries(['Card', 'Field', 'Select', 'Input', 'Button', 'ConfirmDialog', 'Icon', 'StatusPill', 'Skeleton'].map((k) => [k, k])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox);
@@ -78,9 +78,11 @@ test('remote settings separate provider fields and preserve unsaved values when 
   const labels = () => ui.find(ui.panel(), (n) => n.type === 'Field').map((n) => n.props.label);
   assert.deepEqual(labels(), ['cfg.defaultProvider']);
   ui.selectTab('native');
-  assert.deepEqual(labels(), ['cfg.remoteEncryption', 'cfg.guestAccess']);
+  assert.deepEqual(labels(), ['cfg.remoteEncryption', 'cfg.guestAccess', 'cfg.showTechnicianName', 'cfg.remoteChatLogo', 'cfg.remoteCompanyName']);
   ui.change('cfg.remoteEncryption', 'required');
   ui.change('cfg.guestAccess', 'on');
+  ui.change('cfg.showTechnicianName', 'on');
+  ui.change('cfg.remoteCompanyName', '  Contoso Support  ');
   ui.selectTab('meshcentral');
   assert.deepEqual(labels(), ['MeshCentral', 'cfg.meshUrl', 'cfg.meshUser', 'cfg.meshToken', 'cfg.meshSharedAccount', 'cfg.meshMatchHostname']);
   const secret = ui.find(ui.panel(), (n) => n.type === 'Input' && n.props.type === 'password')[0];
@@ -101,7 +103,7 @@ test('remote settings separate provider fields and preserve unsaved values when 
   assert.equal(ui.find(ui.panel(), (n) => n.type === 'Input' && n.props.type === 'password')[0].props.value, 'test-token-not-a-real-secret');
   assert.equal(ui.calls.length, 0, 'switching tabs makes no write request');
   await ui.save();
-  assert.deepEqual(ui.calls[0].remote, { ...Object.fromEntries(Object.entries(config.remote).filter(([k]) => !['providers', 'meshcentral_token_set'].includes(k))), default: 'meshcentral', meshcentral_url: 'https://new-mesh.example.invalid', meshcentral_token_key: 'test-token-not-a-real-secret', meshcentral_shared_account: false, rustdesk_enabled: true, guest_access: true, e2e_policy: 'required' });
+  assert.deepEqual(ui.calls[0].remote, { ...Object.fromEntries(Object.entries(config.remote).filter(([k]) => !['providers', 'meshcentral_token_set'].includes(k))), default: 'meshcentral', meshcentral_url: 'https://new-mesh.example.invalid', meshcentral_token_key: 'test-token-not-a-real-secret', meshcentral_shared_account: false, rustdesk_enabled: true, guest_access: true, e2e_policy: 'required', show_technician_name: true, company_name: 'Contoso Support' });
   assert.equal(ui.find(ui.panel(), (n) => n.type === 'Input' && n.props.type === 'password')[0].props.value, '');
   assert.equal(ui.calls[0].ai.api_key, '');
   assert.equal(ui.calls[0].jobs.allow_unapproved, false);

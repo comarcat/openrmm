@@ -69,6 +69,9 @@ func (s *Store) DeleteSite(ctx context.Context, id string) error {
 	if err := deleteSiteEnrollTokens(ctx, tx, `$1`, id); err != nil {
 		return err
 	}
+	if err := rejectProposalsForSiteTx(ctx, tx, id); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM sites WHERE id=$1`, id); err != nil {
 		return err
 	}
@@ -85,6 +88,9 @@ func (s *Store) DeleteClient(ctx context.Context, id string) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := deleteSiteEnrollTokens(ctx, tx, `SELECT id FROM sites WHERE client_id=$1`, id); err != nil {
+		return err
+	}
+	if err := rejectProposalsForClientTx(ctx, tx, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM clients WHERE id=$1`, id); err != nil {

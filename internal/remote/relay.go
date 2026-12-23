@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/p1ngu/rmm/internal/models"
 )
 
 // pairTimeout bounds how long the first peer waits for its partner.
@@ -202,6 +204,17 @@ func (r *Relay) join(sessionID, agentID, role string, conn *websocket.Conn, gues
 	var onHello func(bool)
 	if role == "agent" {
 		onHello = p.guestChat.Store
+		// Tell the viewer before answering the endpoint. After the answer, a
+		// frame from the viewer fails to write and ends the session without
+		// the reason, and the console would reconnect and ask the user again.
+		answer := conn.CloseHandler()
+		conn.SetCloseHandler(func(code int, text string) error {
+			if code == CloseEndedByUser {
+				r.CloseSession(sessionID, CloseEndedByUser, "ended_by_user")
+				return nil
+			}
+			return answer(code, text)
+		})
 	}
 	p.mu.Lock()
 	if p.closed {
@@ -341,6 +354,9 @@ const (
 	CloseSessionActive = 4409
 	// CloseSessionReplaced: the operator moved the session to another tab.
 	CloseSessionReplaced = 4410
+	// CloseEndedByUser: the person at the device ended the session
+	// (guest.go has 4411 to 4413).
+	CloseEndedByUser = models.RemoteCloseEndedByUser
 )
 
 // CloseViewer ends a viewer's socket with a code the console reads, rather

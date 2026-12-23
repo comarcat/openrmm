@@ -27,8 +27,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"image"
 	"io"
 	"log"
 	"net/http"
@@ -41,6 +43,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/p1ngu/rmm/internal/e2e"
+	"github.com/p1ngu/rmm/internal/models"
 )
 
 func main() {
@@ -76,15 +79,33 @@ func main() {
 		sp = p
 		*relay, *ticket, *filesOnly, *noFiles, *noChat = p.Relay, p.Ticket, p.FilesOnly, p.NoFiles, p.NoChat
 	}
-	if *relay == "" {
-		log.Fatal("rmm-remote: -relay (or RMM_RELAY_URL) is required")
+	if err := runMain(*relay, *ticket, *filesOnly, *noFiles, *noChat, sp); err != nil {
+		log.Fatalf("rmm-remote: %v", err)
+	}
+}
+
+func runMain(relay, ticket string, filesOnly, noFiles, noChat bool, sp sessionParams) error {
+	isGuest := sp.GuestMode != ""
+	requireApproval := !filesOnly && !isGuest && sp.RequireApproval
+	// Ensure any early failure (dial error, E2E handshake abort, consent_pending
+	// write failure) still notifies rmm-agent so approval-pending-* is removed
+	// immediately instead of locking out input for 11 minutes.
+	if requireApproval && sp.ConsentResultPath != "" {
+		defer func() {
+			if !consentOutcomeWritten.Load() {
+				_ = writeConsentResultFile(sp.ConsentResultPath, "canceled")
+			}
+		}()
+	}
+	if relay == "" {
+		return errors.New("-relay (or RMM_RELAY_URL) is required")
 	}
 	exe, _ := os.Executable()
 	log.Printf("rmm-remote %s starting (pid %d, %s, %s)", remoteVersion, os.Getpid(), platformDetail(), bundleIdentity(exe))
 
 	var headers http.Header
-	if *ticket != "" {
-		headers = http.Header{"Authorization": []string{"Remote-Agent " + *ticket}}
+	if ticket != "" {
+		headers = http.Header{"Authorization": []string{"Remote-Agent " + ticket}}
 	} else {
 		// Agents released before the ticket handshake pass their one-time agent
 		// ticket in the legacy relay URL. Keep this path only for rolling upgrades;
@@ -95,11 +116,11 @@ func main() {
 	// refreshing its Local Network cache after an update, short enough that a
 	// relay that is really unreachable still fails promptly.
 	rawConn, err := retryDial(func() (*websocket.Conn, error) {
-		c, _, err := websocket.DefaultDialer.Dial(*relay, headers)
+		c, _, err := websocket.DefaultDialer.Dial(relay, headers)
 		return c, err
 	}, func(err error) bool { return dialRetryable(runtime.GOOS, err) }, 5, 250*time.Millisecond, time.Sleep, log.Printf)
 	if err != nil {
-		log.Fatalf("rmm-remote: dial relay: %v%s", err, dialHint(runtime.GOOS, err))
+		return fmt.Errorf("dial relay: %w%s", err, dialHint(runtime.GOOS, err))
 	}
 	defer rawConn.Close()
 
@@ -117,30 +138,61 @@ func main() {
 			SigDel:    sp.SigDel,
 		})
 		if err != nil {
-			log.Fatalf("rmm-remote: e2e handshake: %v", err)
+			return fmt.Errorf("e2e handshake: %w", err)
 		}
 		conn = e2eConn
 	}
 
-	isGuest := sp.GuestMode != ""
 	run := runMedia
-	if *filesOnly {
+	if filesOnly {
 		run = runFilesOnly // file transfer without screen capture
 	}
+	logoPNG, logoImg := decodeCustomLogo(sp.ChatLogoPNG)
 	opts := sessionOptions{
-		allowFiles: !*noFiles && !isGuest,
-		chat:       !*noChat && !isGuest,
-		clipboard:  !isGuest,
+		allowFiles:         !noFiles && !isGuest,
+		chat:               !noChat && !isGuest,
+		clipboard:          !isGuest,
+		banner:             !filesOnly && !isGuest,
+		requireApproval:    requireApproval,
+		approvalTimeoutSec: sp.ApprovalTimeoutSec,
+		requesterName:      sp.RequesterName,
+		chatTechName:       sp.ChatTechName,
+		chatCompanyName:    models.CleanRemoteDisplayName(sp.ChatCompanyName),
+		chatLogoPNG:        logoPNG,
+		chatLogoImg:        logoImg,
+		consentResultPath:  sp.ConsentResultPath,
+		approvalLockDir:    sp.ApprovalLockDir,
 	}
-	if *filesOnly {
+	if filesOnly {
 		opts.allowFiles = !isGuest
 	}
-	if err := runPlatformUI(!*filesOnly, func() error { return run(conn, opts) }); err != nil {
+	if err := runPlatformUI(!filesOnly, func() error {
+		sessionConn := conn
+		if opts.requireApproval {
+			nextConn, approved, err := awaitEndUserApproval(conn, opts)
+			if err != nil {
+				return err
+			}
+			if !approved {
+				return nil
+			}
+			sessionConn = nextConn
+		}
+		err := run(sessionConn, opts)
+		switch {
+		case errors.Is(err, errEndedByUser):
+			closeEndedByUser(rawConn, sessionConn)
+		case errors.Is(err, errApproverLeft):
+			tellApproverLeft(rawConn, sessionConn)
+		}
+		return err
+	}); err != nil {
 		log.Printf("rmm-remote: session ended: %v", err)
 	}
+	return nil
 }
 
-const remoteVersion = "0.19.0"
+const remoteVersion = "0.20.0"
 
 // sessionOptions is what the agent asked of one session.
 type sessionOptions struct {
@@ -152,21 +204,43 @@ type sessionOptions struct {
 	// clipboard mirrors the host clipboard and accepts remote paste events;
 	// disabled in guest sessions.
 	clipboard bool
+	// banner shows the subtle top-center "Remote session active" pill on the
+	// endpoint screen during active technician desktop sessions.
+	banner bool
+	// requireApproval blocks capture/input/clipboard/files/chat until the local
+	// user explicitly clicks Allow on the native approval prompt.
+	requireApproval    bool
+	approvalTimeoutSec int
+	requesterName      string
+	chatTechName       string
+	chatCompanyName    string // shown next to the logo in the chat and the approval
+	chatLogoPNG        []byte
+	chatLogoImg        *image.NRGBA
+	consentResultPath  string
+	approvalLockDir    string
 }
 
 // sessionParams is what the agent hands to a sidecar via -session.
 type sessionParams = e2e.SessionParams
 
 // readSessionFile reads the one-time parameters from a single handle. Never
-// reopen the pathname for writing during cleanup.
+// reopen the pathname for writing during cleanup: truncating the already-open
+// descriptor before closing wipes ek_priv and relay tickets immediately even
+// when os.Remove later fails (e.g., macOS LaunchAgent inside a root-owned 0755
+// dir), and closing before os.Remove lets Windows unlink the file without a
+// sharing violation.
 func readSessionFile(path string) (sessionParams, error) {
 	var p sessionParams
-	f, err := os.Open(path)
+	f, writable, err := openSessionFileForConsume(path)
 	if err != nil {
 		return p, err
 	}
-	const maxSessionParams = 16 << 10
+	const maxSessionParams = 64 << 10
 	b, err := io.ReadAll(io.LimitReader(f, maxSessionParams+1))
+	if writable {
+		_ = f.Truncate(0)
+		_ = f.Sync()
+	}
 	_ = f.Close()
 	_ = os.Remove(path)
 	if err != nil {

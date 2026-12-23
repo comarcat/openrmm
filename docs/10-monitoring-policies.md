@@ -471,7 +471,8 @@ author, without deleting the alert or disabling the check. Silence one alert wit
 with `RMM_ALERT_RETENTION_DAYS`, `RMM_CHECK_RESULT_RETENTION_DAYS` and
 `RMM_NOTIFICATION_RETENTION_DAYS`. The purge never age-deletes an active alert, a
 pending check execution, or queued mail — it trims history, it does not drop work
-still in flight.
+still in flight. What each device's [History tab](29-device-history.md) keeps of
+its own lasts 365 days (`RMM_DEVICE_HISTORY_RETENTION_DAYS`).
 
 ## Endpoint summary
 

@@ -200,6 +200,9 @@ type Config struct {
 	// did is kept regardless of age — that record is the reason the log
 	// exists, and it is small. 0 keeps even the machine entries forever.
 	AuditRetentionDays int
+	// DeviceHistoryRetentionDays bounds device_events: what each device's
+	// History tab keeps of its own (docs/29-device-history.md).
+	DeviceHistoryRetentionDays int
 
 	// Sign in through an external identity provider (OpenID Connect). Off by
 	// default: a console that suddenly accepts a third party's word about who
@@ -389,6 +392,7 @@ func Load() (*Config, error) {
 		CheckResultRetentionDays:   envInt("RMM_CHECK_RESULT_RETENTION_DAYS", 90),
 		NotificationRetentionDays:  envInt("RMM_NOTIFICATION_RETENTION_DAYS", 90),
 		AuditRetentionDays:         envInt("RMM_AUDIT_RETENTION_DAYS", 90),
+		DeviceHistoryRetentionDays: envInt("RMM_DEVICE_HISTORY_RETENTION_DAYS", 365),
 
 		OIDCEnabled:       os.Getenv("RMM_OIDC_ENABLED") == "true",
 		OIDCIssuer:        strings.TrimRight(os.Getenv("RMM_OIDC_ISSUER"), "/"),

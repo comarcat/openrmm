@@ -41,10 +41,21 @@ function Dropdown({ trigger, children, align = 'right', width = 'w-52' }) {
     if (!r) return;
     const below = window.innerHeight - r.bottom;
     const up = below < DROPDOWN_TYPICAL && r.top > below;
+    const wMatch = /\bw-(\d+)\b/.exec(width);
+    const menuW = wMatch ? Number(wMatch[1]) * 4 : 208;
+    const inOverlay = !!ref.current.closest?.('.fixed');
+    const bounds = !inOverlay ? ref.current.closest?.('main')?.getBoundingClientRect() : null;
+    const minLeft = bounds ? Math.max(DROPDOWN_MARGIN, bounds.left + 8) : DROPDOWN_MARGIN;
+    const maxRight = bounds ? Math.min(window.innerWidth - DROPDOWN_MARGIN, bounds.right - 8) : window.innerWidth - DROPDOWN_MARGIN;
+    const leftSpace = r.right - minLeft;
+    const rightSpace = maxRight - r.left;
+    const alignRight = align === 'right'
+      ? (leftSpace >= menuW || leftSpace >= rightSpace)
+      : (rightSpace < menuW && leftSpace > rightSpace);
     setPlace({
       up,
       ...(up ? { bottom: window.innerHeight - r.top + DROPDOWN_GAP } : { top: r.bottom + DROPDOWN_GAP }),
-      ...(align === 'right' ? { right: Math.max(DROPDOWN_MARGIN, window.innerWidth - r.right) } : { left: Math.max(DROPDOWN_MARGIN, r.left) }),
+      ...(alignRight ? { right: Math.max(DROPDOWN_MARGIN, window.innerWidth - r.right) } : { left: Math.max(minLeft, r.left) }),
       maxHeight: (up ? r.top : below) - DROPDOWN_GAP - DROPDOWN_MARGIN,
     });
   };
@@ -70,7 +81,7 @@ function Dropdown({ trigger, children, align = 'right', width = 'w-52' }) {
       <div onClick={() => { if (!open) locate(); setOpen((o) => !o); }}>{trigger}</div>
       {open && place && (
         <div style={{ position: 'fixed', top: place.top, bottom: place.bottom, left: place.left, right: place.right, maxHeight: place.maxHeight }}
-          className={cx('z-50 overflow-y-auto scroll-area rounded-xl border border-line2 bg-raised shadow-2xl shadow-black/40 py-1 animate-scale-in', width)}
+          className={cx('z-50 max-w-[calc(100vw-2rem)] overflow-y-auto scroll-area rounded-xl border border-line2 bg-raised shadow-2xl shadow-black/40 py-1 animate-scale-in', width)}
           onClick={() => setOpen(false)}>
           {children}
         </div>

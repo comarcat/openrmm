@@ -137,6 +137,20 @@ func TestPatchJobAndRebootRuleLifecycleIntegration(t *testing.T) {
 	if err := st.UpsertPatchReport(ctx, a.ID, &protocol.PatchReportMsg{OS: "linux", Patches: []protocol.PatchItem{{Identifier: "test-update", Title: "test update"}}}); err != nil {
 		t.Fatal(err)
 	}
+	claim := func() {
+		t.Helper()
+		rows, err := st.ListAgentPatches(ctx, a.ID)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("patches %v: %v", rows, err)
+		}
+		if _, err := st.SetApproval(ctx, rows[0].PatchID, models.ScopeAgent, a.ID, "approve", "manual", "operator"); err != nil {
+			t.Fatal(err)
+		}
+		if msg, err := st.ClaimApprovedPatches(ctx, a.ID, nil); err != nil || len(msg.Identifiers) != 1 {
+			t.Fatalf("claim %v: %v", msg, err)
+		}
+	}
+	claim()
 	if err := st.ApplyPatchResult(ctx, a.ID, &protocol.PatchResultMsg{Results: []protocol.PatchResultItem{{Identifier: "test-update", Success: false, Error: "installer exited with 0x80070643"}}, RebootRequired: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +182,7 @@ func TestPatchJobAndRebootRuleLifecycleIntegration(t *testing.T) {
 	if _, err := st.CreateJob(ctx, &models.Job{AgentID: a.ID, Type: "script", Shell: "bash", Script: "exit 0", Status: models.JobCompleted}); err != nil {
 		t.Fatal(err)
 	}
+	claim()
 	if err := st.ApplyPatchResult(ctx, a.ID, &protocol.PatchResultMsg{Results: []protocol.PatchResultItem{{Identifier: "test-update", Success: true}}}); err != nil {
 		t.Fatal(err)
 	}

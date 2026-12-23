@@ -70,6 +70,31 @@ func TestDispatchInstallClaimsApprovedPatchesAndRequeuesOffline(t *testing.T) {
 	assertPatchStatus(t, st, ctx, agent.ID, "openssl", models.PatchStatusApproved)
 	assertPatchStatus(t, st, ctx, agent.ID, "vim", models.PatchStatusMissing)
 
+	// Queuing failed. Even an old-style (unidentified) reply cannot complete it.
+	item := protocol.PatchResultItem{Identifier: "openssl", Success: true}
+	apply := func(id string, results ...protocol.PatchResultItem) {
+		t.Helper()
+		if err := svc.OnResult(ctx, agent.ID, &protocol.PatchResultMsg{RequestID: id, Results: results}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkHistory := func(want ...string) {
+		t.Helper()
+		rows, _, err := st.DeviceHistory(ctx, store.DeviceHistoryQuery{AgentID: agent.ID, Categories: map[string]bool{store.HistoryUpdates: true}})
+		if err != nil || len(rows) != len(want) {
+			t.Fatalf("got %d events, %v, want %v", len(rows), err, want)
+		}
+		for i, kind := range want {
+			if rows[i].Kind != kind {
+				t.Fatalf("event %d = %q, want %q", i, rows[i].Kind, kind)
+			}
+		}
+	}
+	apply("", item)
+	checkHistory()
+	assertPatchStatus(t, st, ctx, agent.ID, "openssl", models.PatchStatusApproved)
+
+	var firstID string
 	outbound := liveHub.Add(agent.ID, nil)
 	if err := svc.DispatchInstall(ctx, agent.ID, []string{"openssl", "vim"}); err != nil {
 		t.Fatalf("online DispatchInstall error: %v", err)
@@ -87,6 +112,7 @@ func TestDispatchInstallClaimsApprovedPatchesAndRequeuesOffline(t *testing.T) {
 		if err := json.Unmarshal(envelope.Data, &install); err != nil {
 			t.Fatal(err)
 		}
+		firstID = install.RequestID
 		if install.RequestID == "" || len(install.Identifiers) != 1 || install.Identifiers[0] != "openssl" {
 			t.Fatalf("install payload = %#v, want only the approved openssl patch", install)
 		}
@@ -97,6 +123,43 @@ func TestDispatchInstallClaimsApprovedPatchesAndRequeuesOffline(t *testing.T) {
 	if err := svc.DispatchInstall(ctx, agent.ID, nil); !errors.Is(err, ErrNoApproved) {
 		t.Fatalf("second DispatchInstall error = %v, want ErrNoApproved", err)
 	}
+	// Multiple Windows updates can share a KB. Keep one consistent outcome.
+	failed := protocol.PatchResultItem{Identifier: "openssl", Error: "failed"}
+	apply(firstID, item, failed, protocol.PatchResultItem{Identifier: "vim", Success: true})
+	checkHistory("patch_failed")
+	assertPatchStatus(t, st, ctx, agent.ID, "openssl", models.PatchStatusFailed)
+	assertPatchStatus(t, st, ctx, agent.ID, "vim", models.PatchStatusMissing)
+	if _, err := st.SetApproval(ctx, approvedPatchID, models.ScopeAgent, agent.ID, "approve", "manual", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DispatchInstall(ctx, agent.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	var envelope protocol.Envelope
+	select {
+	case raw := <-outbound:
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	var retry protocol.PatchInstallMsg
+	if err := json.Unmarshal(envelope.Data, &retry); err != nil {
+		t.Fatal(err)
+	}
+	// An unconsumed request for a different dispatch is also insufficient.
+	if err := st.RecordPatchInstallRequest(ctx, agent.ID, "other-dispatch"); err != nil {
+		t.Fatal(err)
+	}
+	apply("other-dispatch", item)
+	apply(firstID, item)
+	checkHistory("patch_failed")
+	assertPatchStatus(t, st, ctx, agent.ID, "openssl", models.PatchStatusInstalling)
+	apply(retry.RequestID, item)
+	apply(retry.RequestID, failed)
+	checkHistory("patch_installed", "patch_failed")
+	assertPatchStatus(t, st, ctx, agent.ID, "openssl", models.PatchStatusInstalled)
 }
 
 func assertPatchStatus(t *testing.T, st *store.Store, ctx context.Context, agentID, identifier, want string) {

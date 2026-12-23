@@ -2,7 +2,8 @@
 
 In **Users & Settings → Configuration → Remote access**, provider settings are
 organized into four tabs: **Default provider** (first, and the one that
-opens), **Native**, **MeshCentral** and **RustDesk**. Native contains the guest-access switch; MeshCentral
+opens), **Native**, **MeshCentral** and **RustDesk**. Native contains the guest-access switch and the
+[name and logo shown to the user](#technician-name-and-company-logo-in-remote-session-chat); MeshCentral
 contains its connection and account options; RustDesk contains its integration
 switch. The default-provider selector is separate from each integration's
 settings. Switching tabs preserves unsaved edits. Use **Save configuration**
@@ -293,8 +294,8 @@ endpoint ↔ your **hbbs/hbbr** (self-hosted or a plan) ↔ the technician's vie
   policy is absent; explicit administrator choices are preserved. An
   acknowledgment means the request was dispatched, not that Windows confirmed
   the screen switch (the API returns void). Capability/error details are sent in
-  the sidecar `hello` message. Also included: **in-session chat** (native dark
-  Win32 window on the host, rounded/minimizable), **UAC handling** (sidecar runs
+  the sidecar `hello` message. Also included: **in-session chat** (native light
+  Win32 window on the host, bottom right, rounded/minimizable), **UAC handling** (sidecar runs
   as SYSTEM in the active console session via `CreateProcessAsUser`;
   `PromptOnSecureDesktop=0`),
   and **logoff survival** (desktop-following via `OpenInputDesktop`/`SetThreadDesktop`
@@ -312,9 +313,13 @@ endpoint ↔ your **hbbs/hbbr** (self-hosted or a plan) ↔ the technician's vie
   window** (`chat_linux.go`) — a CGO-free, toolkit-free window drawn with core-X
   requests on its own X connection, so it works on any X server the sidecar
   reaches (the user session and the display-manager greeter), mirroring the
-  Win32 chat window. The host user submits a reply with **Enter** (Windows and
-  Linux); the Linux window is **drag-to-move** from anywhere (many WMs give it no
-  title bar).
+  Win32 chat window. The chat and approval windows use the logo uploaded under
+  **Configuration → Remote access → Native**. Without a custom logo they show
+  the OpenRMM mark and name. Start a new session to see a logo change.
+  The chat shows sender names and timestamps. The host user can reply with
+  **Send** or **Enter**. On Linux the chat wraps long messages and can be
+  dragged from anywhere. Both windows use embedded Go fonts for smooth text
+  on 24- and 32-bit X11 displays, with a fixed font on other displays.
 - **Linux shortcut:** Ctrl+Alt+Delete is dispatched as an ordered key chord on
   the input worker. Its action depends on the desktop's shortcut configuration;
   it is not the Windows security screen and may open a logout dialog.
@@ -331,6 +336,9 @@ endpoint ↔ your **hbbs/hbbr** (self-hosted or a plan) ↔ the technician's vie
   uses Unicode RichEdit history and a UI-thread message queue; reply text has
   heap-owned storage across Win32 callbacks. Linux/macOS refresh the sidecar
   before launch, just like Windows, so the first new session uses the update.
+- **Input lock:** not available in sessions that required the user's approval
+  (see "Active session indicator"). Neither is **Ctrl+Alt+Delete** on Windows,
+  whose security screen these sessions do not show.
 - **Input lock (Windows):** the **Lock input** button in the viewer blocks the
   host's **physical** keyboard and mouse for the duration of the session, so the
   person at the machine can't fight the technician. It uses system-wide
@@ -547,6 +555,14 @@ onto it:
   the device. A guest writes at most one line every 300 ms;
 - what the technician writes, and what the person at the machine writes, reaches
   every guest of that technician on that device.
+
+When a guest the technician admitted connects, the technician's viewer sends
+`{t: "guest_joined", name}` to the session on the device, and its chat window
+shows "Guest <name> joined the session." The viewer sends it once per
+admission, when the server reports the guest connected, never for an
+invitation alone or a guest still waiting; a guest who rejoins is announced
+again. Guests cannot send it: neither filter lets a guest's `guest_joined`
+through.
 
 The guest's session opens no chat window of its own on the device (sidecar
 0.18 and later, through the agent's `-no-chat`). An older sidecar still opens a
@@ -1084,3 +1100,138 @@ every such session would fail. Saving the configuration refuses both choosing
 RustDesk as the default while it is off and turning it off while it is the
 default; pick another default in the same save. RustDesk also needs its client
 installed on each device, which OpenRMM does not do.
+
+## End-user approval, active session indicator, and chat branding (#370)
+
+### Hierarchical remote access approval
+
+Native remote desktop sessions can require explicit end-user approval before
+screen capture, clipboard mirroring, file transfer, UAC switching, or input
+injection start.
+
+- **Off by default** on all devices.
+- **Where to set it:** **Require approval for remote access** is in the
+  three-dots menu of a client, site or department in **Clients & Sites**, and on
+  the device's own page. To change several devices at once, select them in a site
+  under **Clients & Sites**. A person with a question mark marks what requires
+  approval; places without the mark do not require it.
+- **Proposed by the assistant:** AI Chat and MCP can only propose a change. It
+  waits under **Pending remote approval proposals**, in Clients & Sites and in
+  Devices, until a person holding `devices.remote.approval` approves it
+  ([06-ai-chat](06-ai-chat.md#changing-remote-access-approval)).
+- **Tri-state inheritance (`agent → department → site → client → false`):**
+  an operator holding `devices.remote.approval` (granted only to the built-in
+  `admin` role by default, separate from `devices.remote`, `devices.manage`,
+  and `clients.manage`) can set `Required`, `Not required`, or `Inherit` at the
+  client, site, department, or device level via
+  `PUT /api/{clients|sites|groups|devices}/{id}/remote-approval`.
+- **Fail-closed guarantees:**
+  - When a device resolves to `effective_remote_approval = true`, agents older
+    than `0.15.0` are refused by the server with `409`
+    (`remote_approval_agent_update_required`), and sidecars older than `0.20.0`
+    are refused by the agent (`unsupported`).
+  - If no active unlocked local graphical/console user is signed in on the
+    endpoint (including Linux SSH-only logins, greeters, locked screens, or
+    Windows RDP-only sessions without a console user), the agent denies the
+    request immediately (`no_user`).
+  - Windows and macOS require the same console user before showing the
+    prompt and when accepting its approval. If the console user cannot be
+    identified, the request is denied.
+  - An approval belongs to the person who gave it. On Windows, Linux, and
+    macOS, the session ends when that person signs out, locks the screen, or
+    another user takes the screen, including a Remote Desktop connection that
+    takes over the Windows session. The OpenRMM console then reconnects, which
+    asks the person now at the screen. On Windows, an approval-gated session
+    never shows, or types into, the secure desktop: while a UAC prompt is on it
+    the picture stops until the person answers, and the session goes on.
+  - On Linux, approval is also verified against a trusted X11 server
+    (`SO_PEERCRED`) and bound to the approving user's active logind session.
+  - While any approval prompt is pending on a device, other active desktop
+    sessions on that endpoint (technicians or controlling guests) drop injected
+    mouse, keyboard, and paste input so remote input cannot click **Allow**.
+  - When `effective_remote_approval = true`, external desktop providers
+    (`meshcentral`, `rustdesk`) are refused (`409 remote_approval_native_only`),
+    and roles without `devices.remote.approval` cannot disable required
+    approval by moving/unfiling devices or deleting org containers. Background
+    `files` and `terminal` sessions require separate `devices.files` /
+    `devices.terminal` permissions and are outside interactive desktop approval,
+    as are scripts.
+  - A restricted user who holds `devices.remote.approval` can exempt what is in
+    their scope, but not from a requirement set above it. Setting a level of
+    their own first does not lift that limit, and neither does moving a device
+    to an exempt department or to another site.
+  - Requiring approval on a client, site, or department leaves devices with a
+    lower-level **Not required** exempt. The console says how many when you
+    save, and the API returns `lower_level_off`.
+  - The native approval prompt (**Allow** / **Deny**, defaulting to **Deny** on
+    `Escape` or window close) waits up to **10 minutes (600 seconds)** with a
+    visible countdown and 20-second keepalive frames. If there is no response,
+    the request times out automatically (`timeout`) and reports
+    `"No response from the user. Remote access request timed out."` to the
+    technician.
+  - On Linux, the prompt tries installed system fonts if the embedded font
+    cannot display the technician's name. If the full name cannot be shown,
+    the prompt says so and asks the user to verify the technician's identity
+    before allowing access.
+  - Guest links (`remote_shares`) continue to require explicit approval from
+    the sponsoring technician and cannot join while the technician's session is
+    still awaiting end-user approval.
+  - Consent outcomes (`approved`, `denied`, `timeout`, `no_user`,
+    `unsupported`) are reported by the authenticated endpoint agent over
+    `/ws/agent` (`remote_consent`) and recorded once in the append-only audit
+    log (`remote.consent`).
+
+### Active session indicator
+
+Whenever a native technician desktop session is active (after approval, if
+required), `rmm-remote` displays a subtle dark rounded top-center pill reading
+`Remote session active` on Windows, macOS, and Linux. The pill is
+click-through, does not steal focus, and remains visible both on the local
+display and in the technician's stream.
+
+When the session required the user's approval, the pill also has an
+**End session** button, and takes clicks instead of letting them through:
+
+- Pressing it ends that technician's session at once, along with the sessions
+  of the guests they let in. Other technicians' sessions continue; each has a
+  pill of its own.
+- The technician sees `Session ended by the user`. The console does not
+  reconnect by itself. **Request again** opens a new approval request.
+- The audit log records `remote.ended_by_user`. The button also responds to
+  clicks the technician sends through the session, so the entry says that the
+  button was used on the device, not who used it.
+- **Lock input** is not available in these sessions, so the person can always
+  press the button. The console hides it, and the device refuses the command.
+- **Ctrl+Alt+Delete** is not available in these sessions on Windows, because they
+  never show the security screen it opens.
+
+### Remote session chat window
+
+The chat opens at the bottom right of the user's screen when the session starts,
+without taking the focus from what they are doing. In a session that needs
+approval, it opens after the user allows it. Each message shows its sender and
+time, and it says when a guest joins.
+
+### Technician name and company logo in remote session chat
+
+In **Users & Settings → Configuration → Remote access → Native**:
+
+- **Require technician name in remote session chat** (`remote.show_technician_name`):
+  when enabled, the endpoint chat window labels the technician's messages with
+  their OpenRMM account `username` instead of `Technician`.
+- **Remote session chat logo** (`PUT/GET/DELETE /api/config/remote-logo`):
+  administrators can upload a PNG or JPEG company logo (up to 512 KB). The
+  server validates image dimensions before pixel allocation, resizes the image
+  to fit within `400×96`, preserves the aspect ratio, and re-encodes it as pure
+  PNG (≤ 32 KB). A logo that does not fit 32 KB at that size, such as a photo,
+  is stored smaller. The windows show it at up to `200×48`, so a logo uploaded
+  at `400×96` or larger (`96×96` for a square icon) stays sharp on high-DPI
+  screens. Agents cache the logo by SHA-256 outside the signed macOS `.app`
+  bundle. Removing the logo restores the default OpenRMM icon. Logos uploaded
+  before this version were stored at up to `64×64` or `200×32`: they still
+  work, and uploading the original again makes them sharper.
+- **Company name in remote session chat** (`remote.company_name`, up to 60
+  characters): shown next to the logo, above "Remote support" in the chat and
+  "Remote access request" in the approval window, and in their window titles
+  in place of "OpenRMM". With a name and no logo, the name stands alone,
+  without the OpenRMM mark. Leave it empty to show the logo alone.

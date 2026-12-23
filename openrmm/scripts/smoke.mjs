@@ -111,6 +111,7 @@ const policyExclusions = [];
 // The assistant's patch policy, as its searchable pickers change it.
 const patchAssignments = [{ id: 'pasg-1', policy_id: 'patch-ai', scope_type: 'agent', scope_id: 'dev-1', os: '', role: '' }];
 const patchExclusions = [];
+let patchPolicyDeleted = false;
 // Alerts > Silences & maintenance: one window of each state the dialog shows.
 const hourFromNow = (h) => new Date(Date.now() + h * 3600 * 1000).toISOString();
 const suppressions = [
@@ -299,6 +300,10 @@ const server = createServer(async (req, res) => {
         Object.assign(extraVariables[198], { pending: false, approved_by: user.id }); return json(res, 200, { id: 'variable-extra-198', name: extraVariables[198].name });
       }
       if (pathname === '/api/script-categories') return json(res, 200, { categories: [{ name: 'Tests', count: 1 }] });
+      if (pathname === '/api/scripts/script-bulk' && req.method === 'DELETE') {
+        libraryScripts.splice(libraryScripts.findIndex((s) => s.id === 'script-bulk'), 1); return json(res, 200, { status: 'deleted' });
+      }
+      if (pathname === '/api/scripts/script-e2e' && req.method === 'DELETE') return json(res, 409, { error: 'the script is in use' });
       if (pathname === '/api/scripts/script-e2e' && req.method === 'PUT') {
         Object.assign(libraryScripts[0], payload); return json(res, 200, libraryScripts[0]);
       }
@@ -368,7 +373,8 @@ const server = createServer(async (req, res) => {
         Object.assign(aiPolicy, { enabled: true, pending: false, approved_by: user.id });
         return json(res, 200, { policy: aiPolicy, approved_policy: true, approved_tasks: 2, approved_checks: 0 });
       }
-      if (pathname === '/api/patch-policies') return json(res, 200, { policies: [aiPatchPolicy] });
+      if (pathname === '/api/patch-policies/patch-ai' && req.method === 'DELETE') { patchPolicyDeleted = true; return json(res, 200, { ok: true }); }
+      if (pathname === '/api/patch-policies') return json(res, 200, { policies: patchPolicyDeleted ? [] : [aiPatchPolicy] });
       if (pathname === '/api/patch-policies/patch-ai/assignments') {
         if (req.method === 'POST') { const item = { id: 'pasg-' + (patchAssignments.length + 1), policy_id: 'patch-ai', ...payload }; patchAssignments.push(item); return json(res, 201, item); }
         return json(res, 200, { assignments: patchAssignments });
@@ -1760,6 +1766,55 @@ async function alertSilencesBrowserFlow() {
   return true;
 }
 
+// Deleting a library script or a patch policy asks first: the click deletes
+// nothing, Cancel and Escape keep it, and only the dialog's Delete removes it.
+async function deleteConfirmationsBrowserFlow() {
+  const wait = async (fn, what) => {
+    for (let i = 0; i < 150; i++) { const v = fn(); if (v) return v; await new Promise((r) => setTimeout(r, 50)); }
+    throw new Error('Delete confirmations E2E timed out: ' + what);
+  };
+  const buttons = (root = document) => [...root.querySelectorAll('button')];
+  const button = (text, root) => buttons(root).find((el) => el.textContent.trim() === text);
+  const has = (text) => document.body.textContent.includes(text);
+  const dialog = (title) => [...document.querySelectorAll('.max-w-md')].find((el) => el.textContent.includes(title));
+  const card = (name) => buttons().find((el) => el.textContent.includes(name) && el.textContent.includes('Tests'));
+  (await wait(() => button('Scripts'), 'Scripts in the menu')).click();
+  (await wait(() => card('Bulk installer'), 'the script')).click();
+  const editor = await wait(() => button('Delete')?.closest('.fixed'), 'the editor');
+  const ask = async () => { button('Delete', editor).click(); return wait(() => dialog('Delete script?'), 'the question'); };
+  const first = await ask();
+  if (!first.textContent.includes('This removes Bulk installer from the library.')) throw new Error('The question does not name the script');
+  button('Cancel', first).click();
+  await wait(() => !dialog('Delete script?'), 'Cancel to close the question');
+  await ask();
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  await wait(() => !dialog('Delete script?'), 'Escape to close the question');
+  if (!editor.isConnected) throw new Error('Escape on the question closed the editor too');
+  button('Delete', await ask()).click();
+  await wait(() => !editor.isConnected && has('Script deleted') && !card('Bulk installer'), 'the script to go');
+  // A refusal is shown and the editor stays.
+  (await wait(() => card('Variable installer'), 'the script in use')).click();
+  const inUse = await wait(() => button('Delete')?.closest('.fixed'), 'its editor');
+  button('Delete', inUse).click();
+  button('Delete', await wait(() => dialog('Delete script?'), 'its question')).click();
+  await wait(() => has('the script is in use'), 'the refusal');
+  if (!inUse.isConnected) throw new Error('A refused delete closed the editor');
+  button('Cancel', inUse).click();
+  (await wait(() => button('Patches'), 'Patches in the menu')).click();
+  (await wait(() => buttons().filter((el) => el.textContent.trim() === 'Policies').length > 1 && buttons().filter((el) => el.textContent.trim() === 'Policies').at(-1), 'the Policies tab')).click();
+  const trash = () => document.querySelector('button[title="Delete"]');
+  (await wait(trash, 'the patch policy')).click();
+  const policy = await wait(() => dialog('Delete patch policy?'), 'the patch policy question');
+  if (!policy.textContent.includes('This removes AI weekend with its assignments and exceptions.')) throw new Error('The question does not name the patch policy');
+  button('Cancel', policy).click();
+  await wait(() => !dialog('Delete patch policy?') && has('AI weekend'), 'Cancel to keep the patch policy');
+  trash().click();
+  button('Delete', await wait(() => dialog('Delete patch policy?'), 'the question again')).click();
+  await wait(() => has('Policy deleted') && !has('AI weekend'), 'the patch policy to go');
+  document.documentElement.dataset.deleteConfirmationsE2e = 'passed';
+  return true;
+}
+
 // Tailwind 4 with the console's Tailwind 3 compatibility rules, checked in a
 // real browser cascade: probes built from classes the console uses, measured
 // with getComputedStyle. Each assertion would fail on a plain Tailwind 4 build.
@@ -2074,6 +2129,11 @@ try {
     assert.ok(suppressionQueries.includes('?active=false'), 'the dialog lists every window, ended and canceled ones included');
     assert.ok(apiRequests.some((r) => r.method === 'DELETE' && r.pathname === '/api/alert-suppressions/sup-active'), 'Cancel reached the API for the active window');
     assert.ok(suppressions.find((s) => s.id === 'sup-active').canceled_at, 'the active window was canceled');
+    assert.equal(apiRequests.some((r) => r.method === 'DELETE' && /^\/api\/(scripts|patch-policies)\/[^/]+$/.test(r.pathname)), false);
+    const deletesFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: deleteConfirmationsBrowserFlow });
+    assertBrowser(deletesFlow, /data-delete-confirmations-e2e="passed"/);
+    assert.deepEqual(apiRequests.filter((r) => r.method === 'DELETE' && /^\/api\/(scripts|patch-policies)\/[^/]+$/.test(r.pathname)).map((r) => r.pathname),
+      ['/api/scripts/script-bulk', '/api/scripts/script-e2e', '/api/patch-policies/patch-ai'], 'each was deleted once, after the question');
     const compatFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: tailwindCompatBrowserFlow });
     assertBrowser(compatFlow, /data-tailwind-compat-e2e="passed"/);
     policyAssignments.splice(0, policyAssignments.length, { id: 'override-site', policy_id: 'pol-ai', scope_type: 'site', scope_id: 'site-1' });

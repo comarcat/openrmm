@@ -73,7 +73,11 @@ func (s *Server) deleteClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, _ := s.store.ScopeName(r.Context(), models.ScopeClient, id)
-	if err := s.store.DeleteClient(r.Context(), id); err != nil {
+	if err := s.store.DeleteClientChecked(r.Context(), id, hasPermission(r, models.PermDevicesRemoteApproval)); err != nil {
+		if errors.Is(err, store.ErrApprovalPermissionRequired) {
+			writeErr(w, http.StatusForbidden, "deleting a client that disables required remote access approval requires "+models.PermDevicesRemoteApproval)
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -178,17 +182,40 @@ func (s *Server) setDeviceSite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	if s.scopeUserID(r) != "" && (in.SiteID == nil || *in.SiteID == "") {
+	if in.SiteID != nil && *in.SiteID == "" {
+		in.SiteID = nil // both mean no site; the column takes only a UUID or NULL
+	}
+	if s.scopeUserID(r) != "" && in.SiteID == nil {
 		writeErr(w, http.StatusForbidden, "scoped users cannot remove a device from its site")
 		return
 	}
-	if in.SiteID != nil && *in.SiteID != "" && !s.requireScope(w, r, models.ScopeSite, *in.SiteID) {
+	if in.SiteID != nil && !s.requireScope(w, r, models.ScopeSite, *in.SiteID) {
 		return
 	}
-	if err := s.store.SetAgentSite(r.Context(), agentID, in.SiteID); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	hostname := ""
+	if ag, err := s.store.GetAgent(r.Context(), agentID); err == nil && ag != nil {
+		hostname = ag.Hostname
+	}
+	if err := s.store.SetAgentSiteChecked(r.Context(), agentID, in.SiteID, s.scopeUserID(r), hasPermission(r, models.PermDevicesRemoteApproval)); err != nil {
+		switch {
+		case errors.Is(err, store.ErrApprovalPermissionRequired):
+			writeErr(w, http.StatusForbidden, "moving or unfiling a device out of an approval-required scope requires "+models.PermDevicesRemoteApproval)
+		case errors.Is(err, store.ErrAncestorApprovalRequired):
+			writeErr(w, http.StatusForbidden, store.ErrAncestorApprovalRequired.Error())
+		case errors.Is(err, store.ErrNotFound):
+			writeErr(w, http.StatusNotFound, "device or site not found")
+		default:
+			writeErr(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
+	detail := map[string]any{"hostname": hostname}
+	if in.SiteID != nil {
+		detail["site_id"] = *in.SiteID
+	} else {
+		detail["site_id"] = ""
+	}
+	s.auditConfig(r, "device.move", agentID, detail)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

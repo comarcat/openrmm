@@ -21,13 +21,12 @@
    The border colours among them get a dark-theme rule of their own: see
    "Tinted borders" below. */
 @source not inline("bg-bad/15 bg-bad/20 bg-brand/10 bg-brand/15 bg-brand/5 bg-brandhi/10 bg-brandhi/70 bg-brandsoft/30 bg-brandsoft/40");
-@source not inline("bg-elevated/30 bg-elevated/40 bg-elevated/50 bg-elevated/60 bg-elevated/95 bg-panel/70");
+@source not inline("bg-elevated/30 bg-elevated/40 bg-elevated/50 bg-elevated/60");
 @source not inline("bg-warn/10 bg-warn/20 bg-warn/[0.03] bg-warn/[0.04] odd:bg-card/40");
-@source not inline("hover:bg-bad/10 hover:bg-bad/25 hover:bg-card/50 hover:bg-elevated/30 hover:bg-elevated/40 hover:bg-elevated/50 hover:bg-elevated/60");
+@source not inline("hover:bg-bad/10 hover:bg-bad/25 hover:bg-card/50");
 @source not inline("border-bad/25 border-bad/30 border-brand/25 border-brand/30 border-brand/40 border-brandhi/40");
 @source not inline("border-ok/20 border-ok/25 border-run/20 border-run/25");
 @source not inline("border-warn/25 border-warn/30 border-warn/35 border-warn/40");
-@source not inline("ring-brand/40 focus:ring-brand/25 focus-within:ring-brand/25 focus-visible:ring-brand/60");
 @source not inline("shadow-brand/20 shadow-brand/30 shadow-ok/30 text-brandhi/70 text-faint/70");
 
 /* Spacing and dividers between children: generated below with Tailwind 3's

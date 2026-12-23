@@ -22,7 +22,13 @@ import (
 	"github.com/p1ngu/rmm/internal/protocol"
 )
 
-const minSidecarVersionE2E = "0.19.0"
+const (
+	minSidecarVersionE2E            = "0.19.0"
+	minSidecarVersionRemoteApproval = "0.20.0"
+)
+
+// currentLoggedInUser is swapped in tests to exercise fail-closed no-user gating.
+var currentLoggedInUser = interactiveApprovalUser
 
 // sidecarRefresh serializes sidecar refreshes so two near-simultaneous sessions
 // don't race on the temp file.
@@ -41,29 +47,116 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 		return
 	}
 	allowFiles := rs.AllowFiles == nil || *rs.AllowFiles
+	requireApproval := rs.RequireApproval && rs.Kind != protocol.RemoteKindFiles && rs.GuestMode == ""
+	endpointUser := ""
+	if requireApproval {
+		endpointUser = currentLoggedInUser()
+		if endpointUser == "" {
+			log.Printf("remote: denying session %s (approval required, no interactive user signed in)", rs.SessionID)
+			a.queue(protocol.MsgRemoteConsent, protocol.RemoteConsentMsg{
+				SessionID: rs.SessionID,
+				Decision:  models.RemoteConsentNoUser,
+			})
+			a.reportRemoteConsentOutcome(rs, models.RemoteConsentNoUser, "No user is signed in to approve remote access.")
+			return
+		}
+	}
 	bin, err := a.ensureSidecar()
 	if err != nil {
 		log.Printf("remote: sidecar unavailable: %v", err)
 		a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not prepare the remote module: %v", err))
 		return
 	}
-	if rs.E2E {
-		if !sidecarSupportsE2E(bin) {
-			msg := fmt.Sprintf("this endpoint's remote module predates end-to-end encryption (%s+ required); publish the updated sidecar to /dl", minSidecarVersionE2E)
-			log.Printf("remote: %s", msg)
-			a.reportRemoteFailure(rs, msg)
-			return
+	supportsApproval := sidecarSupportsRemoteApproval(bin)
+	if requireApproval && !supportsApproval {
+		msg := fmt.Sprintf("this device's remote module must be updated to %s or later before starting an approval-gated remote session", minSidecarVersionRemoteApproval)
+		log.Printf("remote: %s", msg)
+		a.queue(protocol.MsgRemoteConsent, protocol.RemoteConsentMsg{
+			SessionID:    rs.SessionID,
+			Decision:     models.RemoteConsentUnsupported,
+			EndpointUser: endpointUser,
+		})
+		a.reportRemoteConsentOutcome(rs, models.RemoteConsentUnsupported, msg)
+		return
+	}
+	if rs.E2E && !sidecarSupportsE2E(bin) {
+		msg := fmt.Sprintf("this endpoint's remote module predates end-to-end encryption (%s+ required); publish the updated sidecar to /dl", minSidecarVersionE2E)
+		log.Printf("remote: %s", msg)
+		a.reportRemoteFailure(rs, msg)
+		return
+	}
+	var chatLogoPNG, chatTechName, companyName, lockDir string
+	baseDir := os.TempDir()
+	if a.statePath != "" {
+		baseDir = filepath.Dir(a.statePath)
+	}
+	if supportsApproval && rs.Kind != protocol.RemoteKindFiles {
+		// Only pass branding and approval-lock fields to 0.20.0+ sidecars;
+		// older 0.19 sidecars cap -session files at 16 KiB and do not support them.
+		lockDir = approvalLockDir(baseDir)
+		if rs.GuestMode == "" {
+			chatLogoPNG = a.syncChatLogoCache(rs.ChatLogoSHA256, rs.ChatLogoPNG)
+			chatTechName = rs.ChatTechName
+			companyName = rs.ChatCompanyName
 		}
-		sessionFile, err := a.writeE2ESessionFile(rs, relay, ticket, allowFiles)
+	}
+	needsSessionFile := rs.E2E || requireApproval || (supportsApproval && rs.Kind != protocol.RemoteKindFiles)
+	if needsSessionFile && (rs.E2E || requireApproval || supportsApproval) {
+		var consentPath, targetUID string
+		consentCleanup := func() {}
+		if requireApproval {
+			// Re-resolve the console user right before staging IPC files and
+			// launching the sidecar (ensureSidecar may have downloaded a new
+			// binary) so ownership, launch UID, and audit attribution stay bound
+			// to the same interactive user.
+			endpointUser, targetUID = resolveApprovalIdentity()
+			if endpointUser == "" {
+				log.Printf("remote: denying session %s (approval required, console user left before launch)", rs.SessionID)
+				a.queue(protocol.MsgRemoteConsent, protocol.RemoteConsentMsg{
+					SessionID: rs.SessionID,
+					Decision:  models.RemoteConsentNoUser,
+				})
+				a.reportRemoteConsentOutcome(rs, models.RemoteConsentNoUser, "No user is signed in to approve remote access.")
+				return
+			}
+			consentPath, consentCleanup, err = createConsentResultFileForUID(baseDir, targetUID)
+			if err != nil {
+				log.Printf("remote: could not prepare consent IPC file: %v", err)
+				a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not prepare approval state: %v", err))
+				return
+			}
+			// The marker stops other open sessions from clicking Allow on this
+			// prompt, so no prompt is shown without it.
+			markerCleanup, err := createApprovalPendingMarker(lockDir)
+			if err != nil {
+				consentCleanup()
+				log.Printf("remote: could not mark the approval as pending: %v", err)
+				a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not prepare approval state: %v", err))
+				return
+			}
+			prevCleanup := consentCleanup
+			consentCleanup = func() {
+				markerCleanup()
+				prevCleanup()
+			}
+		}
+		sessionFile, err := a.writeSessionParamsFile(rs, relay, ticket, allowFiles, requireApproval, chatTechName, companyName, chatLogoPNG, consentPath, lockDir)
 		if err != nil {
-			log.Printf("remote: could not stage E2E session parameters: %v", err)
-			a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not prepare encrypted session parameters: %v", err))
+			consentCleanup()
+			log.Printf("remote: could not stage session parameters: %v", err)
+			a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not prepare session parameters: %v", err))
 			return
 		}
-		if err := launchSidecar(bin, "", "", "-session", sessionFile); err != nil {
+		sidecarExited, err := launchSidecarForUID(bin, targetUID, "", "", "-session", sessionFile)
+		if err != nil {
 			_ = os.Remove(sessionFile)
+			consentCleanup()
 			log.Printf("remote: failed to start sidecar: %v", err)
 			a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not start the remote module: %v", err))
+			return
+		}
+		if requireApproval {
+			go a.watchConsentResultWithExit(rs.SessionID, consentPath, endpointUser, rs.ApprovalTimeoutSec, sidecarExited, consentCleanup)
 		}
 		return
 	}
@@ -112,6 +205,14 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 // sidecar's place on the relay for one message turns that into a stated reason.
 // Best effort by design: a failure to report must not mask the original one.
 func (a *agent) reportRemoteFailure(rs protocol.RemoteStartMsg, text string) {
+	a.reportRemoteRelayFrame(rs, map[string]string{"t": "notice", "text": text})
+}
+
+func (a *agent) reportRemoteConsentOutcome(rs protocol.RemoteStartMsg, decision, text string) {
+	a.reportRemoteRelayFrame(rs, map[string]string{"t": "consent_result", "decision": decision, "text": text})
+}
+
+func (a *agent) reportRemoteRelayFrame(rs protocol.RemoteStartMsg, payload any) {
 	relay, ticket := a.relayForStart(rs)
 	if relay == "" {
 		return
@@ -149,7 +250,7 @@ func (a *agent) reportRemoteFailure(rs protocol.RemoteStartMsg, text string) {
 		}
 		conn = e2eConn
 	}
-	b, err := json.Marshal(map[string]string{"t": "notice", "text": text})
+	b, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
@@ -204,37 +305,64 @@ func sidecarSupportsE2E(path string) bool {
 	return models.AgentVersionAtLeast(v, minSidecarVersionE2E)
 }
 
+func sidecarSupportsRemoteApproval(path string) bool {
+	v, err := binaryVersion(path)
+	if err != nil {
+		return false
+	}
+	return models.AgentVersionAtLeast(v, minSidecarVersionRemoteApproval)
+}
+
 func (a *agent) writeE2ESessionFile(rs protocol.RemoteStartMsg, relay, ticket string, allowFiles bool) (string, error) {
-	priv, pub, err := a.ensureDeviceIdentity()
-	if err != nil {
-		return "", err
-	}
-	a.mu.Lock()
-	agentID := a.st.AgentID
-	a.mu.Unlock()
-	if agentID == "" {
-		return "", errors.New("missing agent_id")
-	}
-	hs, err := e2e.NewAgentHandshakeFromIdentity(rs.SessionID, agentID, rs.Kind, rs.GuestMode, rs.ViewerKey, priv, pub, 5*time.Minute)
-	if err != nil {
-		return "", err
+	return a.writeSessionParamsFile(rs, relay, ticket, allowFiles, false, "", "", "", "", "")
+}
+
+func (a *agent) writeSessionParamsFile(rs protocol.RemoteStartMsg, relay, ticket string, allowFiles, requireApproval bool, chatTechName, companyName, chatLogoPNG, consentResultPath, lockDir string) (string, error) {
+	timeoutSec := rs.ApprovalTimeoutSec
+	if requireApproval && timeoutSec <= 0 {
+		timeoutSec = models.DefaultRemoteApprovalTimeoutSec
 	}
 	params := e2e.SessionParams{
-		Relay:     relay,
-		Ticket:    ticket,
-		FilesOnly: rs.Kind == protocol.RemoteKindFiles,
-		NoFiles:   rs.Kind != protocol.RemoteKindFiles && !allowFiles,
-		NoChat:    rs.Kind != protocol.RemoteKindFiles && rs.NoChat,
-		E2E:       true,
-		SessionID: rs.SessionID,
-		AgentID:   agentID,
-		Kind:      hs.Kind,
-		GuestMode: rs.GuestMode,
-		EKPriv:    hs.EKPriv,
-		ViewerKey: hs.ViewerKey,
-		IKPub:     hs.IKPub,
-		Exp:       hs.Exp,
-		SigDel:    hs.SigDel,
+		Relay:              relay,
+		Ticket:             ticket,
+		FilesOnly:          rs.Kind == protocol.RemoteKindFiles,
+		NoFiles:            rs.Kind != protocol.RemoteKindFiles && !allowFiles,
+		NoChat:             rs.Kind != protocol.RemoteKindFiles && rs.NoChat,
+		SessionID:          rs.SessionID,
+		Kind:               e2e.NormalizeKind(rs.Kind),
+		GuestMode:          rs.GuestMode,
+		RequireApproval:    requireApproval,
+		ApprovalTimeoutSec: timeoutSec,
+		RequesterName:      models.CleanRemoteDisplayName(rs.RequesterName),
+		ChatTechName:       models.CleanRemoteDisplayName(chatTechName),
+		ChatCompanyName:    models.CleanRemoteDisplayName(companyName),
+		ChatLogoPNG:        chatLogoPNG,
+		ConsentResultPath:  consentResultPath,
+		ApprovalLockDir:    lockDir,
+	}
+	if rs.E2E {
+		priv, pub, err := a.ensureDeviceIdentity()
+		if err != nil {
+			return "", err
+		}
+		a.mu.Lock()
+		agentID := a.st.AgentID
+		a.mu.Unlock()
+		if agentID == "" {
+			return "", errors.New("missing agent_id")
+		}
+		hs, err := e2e.NewAgentHandshakeFromIdentity(rs.SessionID, agentID, rs.Kind, rs.GuestMode, rs.ViewerKey, priv, pub, 5*time.Minute)
+		if err != nil {
+			return "", err
+		}
+		params.E2E = true
+		params.AgentID = agentID
+		params.Kind = hs.Kind
+		params.EKPriv = hs.EKPriv
+		params.ViewerKey = hs.ViewerKey
+		params.IKPub = hs.IKPub
+		params.Exp = hs.Exp
+		params.SigDel = hs.SigDel
 	}
 	body, err := json.Marshal(params)
 	if err != nil {

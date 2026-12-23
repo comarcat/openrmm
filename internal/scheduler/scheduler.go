@@ -90,6 +90,7 @@ type Scheduler struct {
 	checkResultRetentionDays  int
 	notificationRetentionDays int
 	auditRetentionDays        int
+	deviceHistoryDays         int
 	// serverVersion is what agent_outdated compares agents with.
 	serverVersion string
 }
@@ -112,7 +113,7 @@ func (s *Scheduler) Stats() Stats {
 func New(s *store.Store, h *hub.Hub, j *jobs.Service, p *patches.Service) *Scheduler {
 	return &Scheduler{store: s, hub: h, jobs: j, patches: p,
 		alertRetentionDays: 90, checkResultRetentionDays: 90, notificationRetentionDays: 90,
-		auditRetentionDays: 90}
+		auditRetentionDays: 90, deviceHistoryDays: 365}
 }
 
 // WithPresence attaches the live in-memory remote viewer registry so automatic
@@ -135,6 +136,14 @@ func (s *Scheduler) hasLiveNativeRemoteSession(ctx context.Context, agentID stri
 // audit log that deletes nothing is a reasonable choice and must be reachable.
 func (s *Scheduler) WithAuditRetention(days int) *Scheduler {
 	s.auditRetentionDays = days
+	return s
+}
+
+// WithDeviceHistoryRetention sets how long device events are kept.
+func (s *Scheduler) WithDeviceHistoryRetention(days int) *Scheduler {
+	if days > 0 {
+		s.deviceHistoryDays = days
+	}
 	return s
 }
 
@@ -249,6 +258,11 @@ func (s *Scheduler) tick(ctx context.Context) {
 			s.recordError("audit retention", err)
 		} else if purged > 0 {
 			log.Printf("scheduler: retention purged %d machine-written audit entries", purged)
+		}
+		if purged, err := s.store.PurgeDeviceEvents(ctx, now, s.deviceHistoryDays); err != nil {
+			s.recordError("device history retention", err)
+		} else if purged > 0 {
+			log.Printf("scheduler: retention purged %d device history events", purged)
 		}
 	}
 	if now.Sub(s.lastPatchTick) >= patchTickEvery {

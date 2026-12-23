@@ -187,16 +187,23 @@ function ForgotPasswordScreen({ onBack }) {
   );
 }
 
-// ResetPasswordScreen consumes the token from ?reset=<token>.
+// ResetPasswordScreen consumes the token from ?reset=<token>. The server holds
+// the new password to the same rules as a new account's
+// (internal/api/api_password_reset.go), so the form lists them as you type,
+// with the checklist the user list and Change password use.
 function ResetPasswordScreen({ token, onDone }) {
+  const { passwordProblem, PasswordFieldLabel, PasswordRules } = window;
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
-  const tooShort = password.length > 0 && password.length < 12;
+  const problem = passwordProblem(password);
+  // An empty field is not an error: the rules turn red or green only once
+  // something is typed, and the button stays off until they all pass.
+  const active = password.length > 0;
   const mismatch = confirm.length > 0 && password !== confirm;
-  const canSubmit = password.length >= 12 && password === confirm && !busy;
+  const canSubmit = !problem && password === confirm && !busy;
 
   const submit = async () => {
     if (!canSubmit) return;
@@ -218,11 +225,15 @@ function ResetPasswordScreen({ token, onDone }) {
         </div>
       ) : (
         <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-          <Field label={t('auth.new.password')} hint={tooShort ? t('auth.new.tooShort') : undefined}>
-            <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" autoFocus className={tooShort ? 'border-bad' : ''} />
+          <Field label={<PasswordFieldLabel met={password.length > 0 && !problem}><span>{t('auth.new.password')}</span></PasswordFieldLabel>}>
+            <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" autoFocus
+              aria-invalid={!!problem && active} aria-describedby="reset-password-rules" />
+            <PasswordRules id="reset-password-rules" password={password} active={active} />
           </Field>
-          <Field label={t('auth.new.confirm')} hint={mismatch ? t('auth.new.mismatch') : undefined}>
-            <Input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" className={mismatch ? 'border-bad' : ''} />
+          <Field label={t('auth.new.confirm')}>
+            <Input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password"
+              aria-invalid={mismatch} aria-describedby={mismatch ? 'reset-password-mismatch' : undefined} />
+            {mismatch && <div id="reset-password-mismatch" aria-live="polite" className="mt-1.5 flex items-center gap-1.5 text-[11.5px] text-bad"><Icon name="alert" size={12} className="shrink-0" /><span>{t('auth.new.mismatch')}</span></div>}
           </Field>
           {err && <div className="text-[12.5px] text-bad flex items-center gap-1.5"><Icon name="alert" size={13} />{err}</div>}
           <Button type="submit" variant="primary" size="lg" className="w-full" loading={busy} disabled={!canSubmit}>{t('auth.new.submit')}</Button>
@@ -411,7 +422,7 @@ function Topbar({ route, navigate, onToggleTheme, theme, onOpenNav }) {
     reports: t('title.reports'), patches: t('title.patches'),
   };
   return (
-    <header className="h-14 shrink-0 border-b border-line bg-panel/70 backdrop-blur-sm flex items-center gap-3 px-3 sm:px-5">
+    <header className="h-14 shrink-0 border-b border-line bg-panel flex items-center gap-3 px-3 sm:px-5">
       <button aria-label={t('app.openNav')} onClick={onOpenNav} className="h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line2 text-muted hover:text-ink md:hidden flex"><Icon name="menu" size={18} /></button>
       <div className="text-[14.5px] font-semibold text-ink tracking-tight whitespace-nowrap">{titles[route.name] || ''}</div>
       <div className="flex-1" />
@@ -421,7 +432,7 @@ function Topbar({ route, navigate, onToggleTheme, theme, onOpenNav }) {
         <Kbd>⌘K</Kbd>
       </button>}
       <Tip place="bottom-end" label={theme === 'dark' ? t('app.lightMode') : t('app.darkMode')}>
-        <button onClick={onToggleTheme} className="h-9 w-9 flex items-center justify-center rounded-lg border border-line2 bg-elevated/60 hover:bg-elevated text-muted hover:text-ink transition">
+        <button onClick={onToggleTheme} aria-label={theme === 'dark' ? t('app.lightMode') : t('app.darkMode')} className="h-9 w-9 flex items-center justify-center rounded-lg border border-line2 bg-elevated/60 hover:bg-elevated text-muted hover:text-ink transition">
           <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
         </button>
       </Tip>
